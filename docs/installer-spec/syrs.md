@@ -29,7 +29,7 @@
 - Out of scope:
   - each member's own software requirements, which its own SRS and wiki hold (this repository's are the [SRS](./srs.md));
   - the north-star TDMS format itself, which wei05 specifies;
-  - customer projects and the operator's laptop, except for the data boundary (SYS-REQ-032, SYS-REQ-050);
+  - customer projects, and every other use of the operator's laptop: the laptop is in scope only as an ecosystem host (SYS-REQ-005, SYS-REQ-006), as a machine that runs the installer and the first persona (SYS-REQ-026 to SYS-REQ-032), and for the data boundary (SYS-REQ-050);
   - the choice of billing plan and persona prompts.
 
 ## Members
