@@ -335,7 +335,8 @@ class TestShortcuts(unittest.TestCase):
         self.assertEqual((sandbox["ECO_LNK_ARGS"], sandbox["ECO_LNK_STYLE"]), ("-m concentrator sandbox", "7"))
         self.assertEqual(Path(sandbox["ECO_LNK_TARGET"]), shortcuts.pythonw())
         self.assertEqual((persona["ECO_LNK_ARGS"], persona["ECO_LNK_STYLE"]), ("-m concentrator persona", "1"))
-        self.assertEqual(Path(persona["ECO_LNK_TARGET"]).name.lower(), "python.exe")
+        self.assertEqual(Path(persona["ECO_LNK_TARGET"]), shortcuts.python_console())
+        self.assertNotEqual(Path(persona["ECO_LNK_TARGET"]).name.lower(), "pythonw.exe")
         self.assertEqual(login["ECO_LNK_ARGS"], "-m concentrator serve")
         for call in ps.calls:
             self.assertEqual(call["ECO_LNK_DIR"], str(PKG.parent))
@@ -415,7 +416,7 @@ class TestNsis(unittest.TestCase):
         runtime = {p.name for p in PKG.glob("*.py") if p.name != "kit.py"}
         scripts = {f"sandbox\\{p.name}" for p in (PKG / "sandbox").iterdir()}
         self.assertEqual(files, runtime | scripts | {"concentrator.example.json", "sandbox-kit.json", "README.md"})
-        self.assertTrue(all((PKG / f).is_file() for f in files))
+        self.assertTrue(all((PKG / f.replace("\\", "/")).is_file() for f in files))
         self.assertIn("RequestExecutionLevel user", self.text)
         self.assertIn(r'InstallDir "$LOCALAPPDATA\Programs\EcosystemConcentrator"', self.text)
         self.assertNotIn("HKLM", self.text)
