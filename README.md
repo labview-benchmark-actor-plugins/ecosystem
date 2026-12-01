@@ -1,11 +1,30 @@
 # ecosystem
 
-The Ecosystem Runner installer: its source, its tests and the published test kits.
+The Ecosystem Runner installer (its source, its tests and the published test kits), the claim-verification loop in
+`verify/`, and the system requirements of the ecosystem as a whole.
 
 The installer source and tests now live here. They were imported as one snapshot from
 `svelderrainruiz/ecosystem-control` (private) at commit `4d71a8a09e983d91b8c547410be67d362a6be78c` (develop), without
 that repository's history. The paths are the same as there: `installer/`, `tests/`, `tools/build-windows.ps1` and
-`.vscode/tasks.json`. The installer specification (`docs/installer-spec/` in ecosystem-control) is not here yet.
+`.vscode/tasks.json`. The installer specification is in `docs/installer-spec/`.
+
+## System requirements
+
+[`docs/installer-spec/syrs.md`](docs/installer-spec/syrs.md) is the system requirements specification (SyRS) of the
+ecosystem as a whole: its members, the one CPython version (3.14.4) of its hosts and CI, this repository's releases, the
+stakeholder site, the local AI personas and the zero-overage goal. It is a draft; no row is verified yet.
+
+The SyRS specifies versioned releases of the Windows toolchain: immutable releases tagged `vX.Y.Z` from `v0.1.0`, each
+carrying the installer kit, the `verify/` package, the pinned NSIS 3.10 ZIP, `tools/build-windows.ps1`, the pinned
+CPython 3.14.4 Windows embeddable ZIP, and npTDMS with its runtime dependencies pinned for an offline install, with one
+`SHA256SUMS` over all of them. None exists yet: every release so far is an `installer-test-*` test kit.
+
+## Claim-verification loop
+
+`verify/` runs a three-step loop against an Open WebUI server (`OWUI_BASE_URL`, `OWUI_API_KEY`): a writer model
+proposes claims, each with a URL and a verbatim quote; `verify/quote_check.py` checks, without a model, that the quote
+is on the page; a separate verifier model judges the claim against that paragraph. A claim is accepted only when both
+checks pass. Failed claims get exactly one feedback round, and the run reports its precision.
 
 ## Get the installer
 
