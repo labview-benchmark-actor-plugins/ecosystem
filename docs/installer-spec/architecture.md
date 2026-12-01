@@ -4,7 +4,7 @@ Private until the operator publishes it. Architecture description in the manner 
 
 ## 1. Context
 
-Contributors and partners build an NSIS installer from public source on their own PC and run it, interactively or silently, to give the inputs it needs (D-R1-3, D-R1-4). Nobody receives a binary from us (D-R1-2). Each partner owns a private GitHub, GitLab, both, or neither (D-R2-2). The signer (the operator) publishes only a signed release with the expected fingerprint (D-R2-6).
+Contributors and partners build an NSIS installer from public source on their own PC and run it, interactively or silently, to give the inputs it needs (D-R1-3, D-R1-4). Each partner owns a private GitHub, GitLab, both, or neither (D-R2-2). The signer (the operator) publishes a signed release with the installer and its expected fingerprint, and a partner counts as calibrated only when their own build reproduces that fingerprint (D-R2-6, D17).
 
 | Actor | Role |
 |-------|------|
