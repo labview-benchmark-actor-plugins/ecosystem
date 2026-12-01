@@ -11,5 +11,7 @@
   "requirement_sources": [{"repo": "example-owner/ecosystem", "path": "docs/installer-spec/syrs.md"},
                           {"repo": "example-owner/member-example", "path": "docs/requirements.md", "status_column": "Verification"}],
   "serve_port": 8765,
-  "display": "full"
+  "display": "full",
+  "persona_ollama_url": "http://workstation.example:11435",
+  "persona_model": "qwen3:8b"
 }

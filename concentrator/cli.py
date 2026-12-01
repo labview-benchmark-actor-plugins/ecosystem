@@ -1,11 +1,11 @@
-"""python -m concentrator status [--json] [--html PATH] | serve [--port N] | stop | shortcuts [--remove]"""
+"""python -m concentrator status [--json] [--html PATH] | serve [--port N] | stop | shortcuts [--remove] | sandbox | persona"""
 import argparse
 import json
 import os
 import sys
 from pathlib import Path
 
-from concentrator import __version__, collectors, config, render, server, shortcuts
+from concentrator import __version__, collectors, config, persona, render, server, shortcuts
 
 
 def _print(text, out):
@@ -77,6 +77,26 @@ def cmd_shortcuts(args, cfg, note, path, out, ps):
     return 1 if errors else 0
 
 
+def cmd_sandbox(cfg, path, out, sandbox):
+    try:
+        return sandbox(cfg, path, say=lambda line: _print(line + "\n", out))
+    except (persona.PersonaError, persona.KitError, shortcuts.ShortcutError, OSError) as e:
+        _print(f"SandboxError: {' '.join(str(e).split())}\n", sys.stderr)
+        return 2
+
+
+def cmd_persona(args, cfg, note, path, out, run_persona, pause):
+    if note:
+        _print(f"note: {note}\n", out)
+    rc = run_persona(cfg, path, out=lambda line: _print(line + "\n", out))
+    if not args.no_pause:
+        try:
+            pause("Press Enter to close ")
+        except (EOFError, OSError, KeyboardInterrupt):
+            pass
+    return rc
+
+
 def port_number(text):
     try:
         port = int(text)
@@ -98,11 +118,16 @@ def parser():
     v.add_argument("--port", type=port_number, metavar="N", help="the port (default: serve_port)")
     sub.add_parser("stop", help="stop the server this configuration started (the installer and uninstaller run it)")
     h = sub.add_parser("shortcuts", help="write or refresh the Start Menu and Startup entries")
-    h.add_argument("--remove", action="store_true", help="remove the entries and the generated files; keep the configuration")
+    h.add_argument("--remove", action="store_true",
+                   help="remove the entries, the generated files, the sandbox kit and exchange; keep the configuration and secrets")
+    sub.add_parser("sandbox", help="write the .wsb and open the workstation's Open WebUI in Windows Sandbox (with the LBA kit if cached)")
+    p = sub.add_parser("persona", help="run the Benchmark Actor persona in Windows Sandbox and print its receipts and PASS/FAIL")
+    p.add_argument("--no-pause", action="store_true", help="do not wait for Enter at the end")
     return ap
 
 
-def main(argv=None, out=None, collect_all=collectors.collect_all, ps=shortcuts.default_ps):
+def main(argv=None, out=None, collect_all=collectors.collect_all, ps=shortcuts.default_ps, sandbox=persona.open_sandbox,
+         run_persona=persona.run_persona, pause=input):
     out = out if out is not None else sys.stdout
     if hasattr(out, "reconfigure"):
         try:
@@ -125,4 +150,8 @@ def main(argv=None, out=None, collect_all=collectors.collect_all, ps=shortcuts.d
         return cmd_status(args, cfg, note, path, out, collect_all)
     if args.cmd == "serve":
         return cmd_serve(args, cfg, note, path, out, collect_all)
+    if args.cmd == "sandbox":
+        return cmd_sandbox(cfg, path, out, sandbox)
+    if args.cmd == "persona":
+        return cmd_persona(args, cfg, note, path, out, run_persona, pause)
     return cmd_shortcuts(args, cfg, note, path, out, ps)

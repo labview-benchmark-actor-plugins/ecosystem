@@ -4,7 +4,7 @@
 Unicode true
 RequestExecutionLevel user
 !ifndef VERSION
-  !define VERSION "0.1.1"
+  !define VERSION "0.1.2"
 !endif
 !ifdef OUTFILE
   OutFile "${OUTFILE}"
@@ -61,10 +61,17 @@ Section "Install"
   File "${PKG}\collectors.py"
   File "${PKG}\config.py"
   File "${PKG}\render.py"
+  File "${PKG}\persona.py"
   File "${PKG}\server.py"
   File "${PKG}\shortcuts.py"
   File "${PKG}\concentrator.example.json"
+  File "${PKG}\sandbox-kit.json"
   File "${PKG}\README.md"
+  ; The persona's own sandbox scripts; the third-party kit they use is downloaded on first use against sandbox-kit.json.
+  SetOutPath "$INSTDIR\concentrator\sandbox"
+  File "${PKG}\sandbox\sandbox-logon.ps1"
+  File "${PKG}\sandbox\open-viewer.ps1"
+  File "${PKG}\sandbox\series-probe.js"
   SetOutPath "$INSTDIR"
   File "ecosystem-status.cmd"
   WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -99,11 +106,12 @@ Section "Uninstall"
   Pop $0
   nsExec::ExecToLog '"$SYSDIR\cmd.exe" /c ""$INSTDIR\ecosystem-status.cmd" shortcuts --remove"'
   Pop $0
-  ; Without Python the entries are removed from their default places; the configuration file stays in every case.
+  ; Without Python the entries are removed from their default places; the configuration file and secrets stay in every case.
   ${If} $0 != 0
     Delete "$SMPROGRAMS\Ecosystem\Ecosystem Status.url"
     Delete "$SMPROGRAMS\Ecosystem\Laptop Open WebUI.url"
     Delete "$SMPROGRAMS\Ecosystem\Workstation Open WebUI (Sandbox).lnk"
+    Delete "$SMPROGRAMS\Ecosystem\Benchmark Actor Persona (Sandbox).lnk"
     RMDir "$SMPROGRAMS\Ecosystem"
     Delete "$SMSTARTUP\Ecosystem Concentrator.lnk"
     Delete "$LOCALAPPDATA\Ecosystem\workstation-owui.wsb"
@@ -111,6 +119,8 @@ Section "Uninstall"
     Delete "$LOCALAPPDATA\Ecosystem\status\status.html"
     Delete "$LOCALAPPDATA\Ecosystem\status\server.json"
     RMDir "$LOCALAPPDATA\Ecosystem\status"
+    RMDir /r "$LOCALAPPDATA\Ecosystem\sandbox-kit"
+    RMDir /r "$LOCALAPPDATA\Ecosystem\sandbox-exchange"
   ${EndIf}
   RMDir /r "$INSTDIR\concentrator"
   Delete "$INSTDIR\ecosystem-status.cmd"

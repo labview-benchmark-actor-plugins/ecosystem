@@ -1,0 +1,27 @@
+{
+  "schema": "ecosystem-sandbox-kit/1",
+  "note": "Downloaded on first use into the sandbox-kit folder beside concentrator.json; official GitHub release assets only, pinned by size and SHA-256. Any mismatch deletes the file and stops.",
+  "files": [
+    {
+      "role": "vsix",
+      "name": "labview-benchmark-actor-1.6.7.vsix",
+      "url": "https://github.com/svelderrainruiz/labview-benchmark-actor/releases/download/ext-v1.6.7/labview-benchmark-actor-1.6.7.vsix",
+      "size": 173617,
+      "sha256": "eabe35d3941bc363b324eea0580abc1b884c188bdabece0ea240eb2a978af622"
+    },
+    {
+      "role": "openssh",
+      "name": "OpenSSH-Win64.zip",
+      "url": "https://github.com/PowerShell/Win32-OpenSSH/releases/download/10.4.0.0p1-Preview/OpenSSH-Win64.zip",
+      "size": 6021393,
+      "sha256": "b67ff8becd203502190ec42ac7787c24c2cd3325ed7700485fe7a1c83d2a7957"
+    },
+    {
+      "role": "lbabus",
+      "name": "lbabus-0.17.1-win-x64.exe",
+      "url": "https://github.com/svelderrainruiz/lbabus/releases/download/v0.17.1/lbabus-0.17.1-win-x64.exe",
+      "size": 67641217,
+      "sha256": "6b63d20637fdaeb82ae0cc2a1ae93918ca4036b2f808d53c9b08784023c9fbb4"
+    }
+  ]
+}
