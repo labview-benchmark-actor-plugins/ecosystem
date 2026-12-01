@@ -802,6 +802,48 @@ class TestPublicAliases(unittest.TestCase):
         vis.public(repos)
         self.assertEqual(len(run.calls), 6, "only the failed lookups are asked again")
 
+    def test_an_expired_public_answer_is_not_reused_while_its_refresh_is_late(self):
+        gate, clock = threading.Event(), [0.0]
+
+        def run(argv, timeout):
+            if clock[0]:
+                gate.wait(5)
+            return 0, "public\n", ""
+
+        vis = masking.Visibility(run, clock=lambda: clock[0], timeout=0)
+        self.assertEqual(vis.public(["acme/open-site"]), {"acme/open-site"})
+        clock[0] = masking.PUBLIC_TTL + 1
+        try:
+            self.assertEqual(vis.public(["acme/open-site"]), set())
+        finally:
+            gate.set()
+
+    def test_a_repository_of_another_owner_in_the_handoff_is_masked_unless_public(self):
+        c, doc = masked_doc()
+        doc["sections"]["handoff"]["rows"][1]["status"] = ("waits on partner-org/secret-dashboard#14 and partner-org/tools; tools "
+                                                           "are fine; see acme/open-site#7")
+        shown = render.public(doc, masking.RepoMask(c, masking.Visibility(visibility_run())))
+        self.assertEqual(shown["sections"]["handoff"]["rows"][1]["status"],
+                         "waits on PRIVATE_3 and PRIVATE_4; tools are fine; see acme/open-site[number]")
+
+    def test_shown_names_and_fields_the_renderer_reads_are_not_rewritten(self):
+        aliases = {"acme/project": {"name": "PROJECT_0"}, "acme/back": {"name": "PROJECT\\1"}}
+        c = cfg(members=["acme/project", "acme/back", "acme/unknown"], requirement_sources=[], public_aliases=aliases,
+                handoff={"repo": "acme/project", "issue": 1, "comment_id": 0, "first_column": "Stream"})
+        doc = sample_doc()
+        doc["sections"]["members"] = {"state": "ok", "rows": [{"repo": r, "state": "unknown", "reason": "offline"}
+                                                              for r in c["members"]]}
+        doc["sections"]["handoff"] = {"state": "unknown", "reason": "project is late"}
+        shown = render.public(doc, masking.RepoMask(c, masking.Visibility(visibility_run())))
+        self.assertEqual([(r["repo"], r["state"]) for r in shown["sections"]["members"]["rows"]],
+                         [("PROJECT_0", "unknown"), ("PROJECT\\1", "unknown"), ("PRIVATE_1", "unknown")])
+        self.assertEqual((shown["sections"]["handoff"]["state"], shown["sections"]["handoff"]["repo"]),
+                         (render._hidden()["state"], "PROJECT_0"))
+        page = render.page(shown)
+        self.assertIn("<h2>Handoff (PROJECT_0)</h2>", page)
+        self.assertIn("PROJECT\\1", page)
+        self.assertNotIn("PROJECT_0_0", page + json.dumps(shown))
+
     def test_the_full_view_is_unchanged(self):
         c, doc = masked_doc()
         before = json.dumps(doc)

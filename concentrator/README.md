@@ -173,7 +173,8 @@ a text) is shown as follows:
 A masked repository's `owner/repo` and its bare name, in any case and also inside a dotted or hyphenated identifier (`Name.Data`,
 `name-v1`), become its shown name in every text, with any `#number` after them. Since a text cannot say which repository a number
 belongs to, PR, issue and comment numbers become `[number]`, long ids `[id]` and links `[link]`; open PR and issue counts stay.
-The view never links to a repository. The visibility answers are cached
+A repository of any other owner written as `owner/repo#number`, or as `owner/repo` in the handoff, is masked the same way
+unless GitHub says it is public. The view never links to a repository. The visibility answers are cached
 for an hour (a failed lookup is asked again after five minutes). The full view is unchanged. For example:
 
 ```json

@@ -17,8 +17,14 @@ PUBLIC_TTL = 3600
 ERROR_TTL = 300
 PRIVATE_LABEL = "PRIVATE_{}"
 LINK = re.compile(r"(?i)\b(?:https?|ssh|ftp)://[^\s<>\"')\]]+")
-NUMBER = re.compile(r"(?i)\b(PRs?|pull requests?|issues?|comments?)(\s*#?\s*)\d+\b|\b(issues|pull|comments)/\d+\b|(?<![\w&])#\d+\b")
+NUMBER = re.compile(r"(?i)\b(PRs?|pull requests?|issues?|comments?)(\s*#?\s*)\d+\b|\b(issues|pull|comments)/\d+\b|(?<!&)#\d+\b")
 LONG_ID = re.compile(r"\b\d{7,}\b")
+# `owner/repo` written before a `#number`, anywhere; in the handoff's free text also without one (two parts only, not a path).
+NUMBERED_REF = re.compile(r"(?<![\w./-])([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]*[A-Za-z0-9_-])(?=#\d)")
+FREE_REF = re.compile(r"(?<![\w./-])([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]*[A-Za-z0-9_-])(?!/|[A-Za-z0-9_-])")
+# Fields the renderer reads (or that already hold a shown name) keep their value: only display text is scrubbed.
+KEEP = {"repo", "state", "ci", "view", "prerelease"}
+KEEP_RELEASE = ("none", "unknown", "yes")
 
 
 class Visibility:
@@ -50,8 +56,11 @@ class Visibility:
         deadline = time.monotonic() + self._timeout + 2
         for t in threads:
             t.join(max(0.0, deadline - time.monotonic()))
+        now = self._clock()
         with self._lock:
-            return {r.lower() for r in repos if self._cache.get(r.lower(), ("",))[0] == "public"}
+            # An expired answer whose refresh is not back in time is not reused: the repository is private.
+            return {r.lower() for r in repos if self._cache.get(r.lower(), ("", now))[0] == "public"
+                    and self._cache[r.lower()][1] > now}
 
 
 def aliases(cfg):
@@ -104,18 +113,21 @@ def doc_repos(doc):
 class Masker:
     """Labels and scrubs for one document."""
 
-    def __init__(self, labels, handoff=""):
-        # labels: {"owner/repo" (lower case): (label, abstract)} for every masked repository.
+    def __init__(self, labels, handoff="", full_only=()):
+        # labels: {"owner/repo" (lower case): (label, abstract)} for every masked repository; a repository in `full_only` is
+        # masked by its `owner/repo` only, as its bare name was never configured (it may be an ordinary word).
         self.labels, self.handoff = labels, handoff
-        full, bare = [], []
-        # Only a letter or digit continues a name: `.`, `-` and `_` end it, so masking too much is the safe side.
-        before, after = r"(?i)(?<![A-Za-z0-9])", r"(?:#\d+)?(?![A-Za-z0-9])"
-        for repo in sorted(labels, key=len, reverse=True):
+        self.names = {}
+        for repo in labels:
+            self.names.setdefault(repo, labels[repo][0])
+        for repo in labels:
             name = repo.partition("/")[2]
-            full.append((re.compile(before + re.escape(repo) + after), labels[repo][0]))
-            if name:
-                bare.append((re.compile(before + re.escape(name) + after), labels[repo][0]))
-        self.patterns = full + bare
+            if name and repo not in full_only:
+                self.names.setdefault(name, labels[repo][0])
+        # One pass over the original text, longest name first, so a shown name is never matched again. Only a letter or
+        # digit continues a name: `.`, `-` and `_` end it, so masking too much is the safe side.
+        alternatives = "|".join(re.escape(n) for n in sorted(self.names, key=len, reverse=True))
+        self.pattern = re.compile(r"(?i)(?<![A-Za-z0-9])(" + alternatives + r")(?:#\d+)?(?![A-Za-z0-9])") if self.names else None
 
     def masked(self, repo):
         return _repo(repo).lower() in self.labels
@@ -126,8 +138,8 @@ class Masker:
 
     def text(self, value):
         value = LINK.sub("[link]", value)
-        for pattern, label in self.patterns:
-            value = pattern.sub(label, value)
+        if self.pattern:
+            value = self.pattern.sub(lambda m: self.names[m.group(1).lower()], value)
         value = NUMBER.sub(lambda m: f"{m.group(1)} [number]" if m.group(1) else f"{m.group(3)}/[number]" if m.group(3) else "[number]",
                            value)
         return LONG_ID.sub("[id]", value)
@@ -136,7 +148,8 @@ class Masker:
         if isinstance(value, str):
             return self.text(value)
         if isinstance(value, dict):
-            return {k: self.scrub(v) for k, v in value.items()}
+            return {k: v if isinstance(v, str) and (k in KEEP or k == "release" and v in KEEP_RELEASE) else self.scrub(v)
+                    for k, v in value.items()}
         if isinstance(value, list):
             return [self.scrub(v) for v in value]
         return value
@@ -163,6 +176,17 @@ class RepoMask:
         seen = {}
         for repo in order:
             seen.setdefault(repo.lower(), repo)
+        # A repository of any other owner, named in a text, is masked by its `owner/repo` unless GitHub says it is public.
+        sections = doc.get("sections") or {}
+        refs = [r for text in _strings(sections) for r in NUMBERED_REF.findall(LINK.sub(" ", text))]
+        handoff = sections.get("handoff")
+        if isinstance(handoff, dict):
+            refs += [r for text in _strings(handoff.get("rows") or []) for r in FREE_REF.findall(LINK.sub(" ", text))]
+        full_only = set()
+        for repo in refs:
+            if repo.lower() not in seen and collectors.REPO.match(repo):
+                seen[repo.lower()] = repo
+                full_only.add(repo.lower())
         lookup = [r for k, r in seen.items() if k not in self.aliases and collectors.REPO.match(r)]
         public = self.visibility.public(lookup) if self.visibility and lookup else set()
         labels, n = {}, 0
@@ -174,4 +198,4 @@ class RepoMask:
                 labels[key] = (PRIVATE_LABEL.format(n), "")
         for key, alias in self.aliases.items():
             labels.setdefault(key, alias)
-        return Masker(labels, self.handoff)
+        return Masker(labels, self.handoff, full_only)
