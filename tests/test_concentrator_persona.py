@@ -11,6 +11,7 @@ import unittest
 import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from unittest.mock import patch
 
 from concentrator import cli, config, persona, shortcuts
 
@@ -266,7 +267,11 @@ class TestPersonaRun(Base):
                                    manifest=self.manifest)
 
     def test_starts_the_sandbox_runs_the_persona_and_passes_on_a_matching_series(self):
+        self.cache_kit()
+        (self.kit / "sandbox-logon.ps1").write_bytes(b"an older script")
         self.assertEqual(self.persona(), 0)
+        self.assertEqual((self.kit / "sandbox-logon.ps1").read_bytes(), (persona.SCRIPTS_DIR / "sandbox-logon.ps1").read_bytes(),
+                         "with no sandbox open, a changed script is replaced")
         self.assertEqual(self.lines[-1], "RESULT: PASS")
         text = "\n".join(self.lines)
         self.assertIn("sandbox IP: 203.0.113.7", text)
@@ -312,6 +317,59 @@ class TestPersonaRun(Base):
         self.assertEqual(self.persona(processes=lambda: {"WindowsSandbox.exe"}), 0)
         self.assertEqual(self.launched, [])
         self.assertIn("using the open sandbox (heartbeat seen)", "\n".join(self.lines))
+
+    def attach(self):
+        """Our sandbox is open (its heartbeat moves) on a kit an earlier run staged; returns every path written meanwhile."""
+        self.prepare()
+        self.exchange.mkdir(parents=True, exist_ok=True)
+        (self.exchange / "hostkey.pub").write_text(HOST_KEY, encoding="ascii")
+        (self.exchange / "ip.txt").write_text("203.0.113.8", encoding="ascii")
+
+        def sleep(seconds):
+            self.clock.t += seconds
+            (self.exchange / "heartbeat.txt").write_text(str(self.clock.t), encoding="ascii")
+        self.clock.sleep = sleep
+        written, write = [], config.write_atomic
+
+        def recording(path, data):
+            written.append(Path(path))
+            return write(path, data)
+        with patch.object(config, "write_atomic", recording):
+            rc = self.persona(processes=lambda: {"WindowsSandbox.exe"})
+        return rc, written
+
+    def test_attaching_with_identical_kit_files_writes_none_of_them(self):
+        rc, written = self.attach()
+        self.assertEqual(rc, 0, self.lines)
+        self.assertEqual(self.launched, [])
+        self.assertEqual([p for p in written if p.parent == self.kit or p.suffix == ".wsb"], [])
+
+    def test_attaching_with_a_changed_kit_script_fails_plainly_and_replaces_nothing(self):
+        self.prepare()
+        logon = self.kit / "sandbox-logon.ps1"
+        logon.write_bytes(b"# the script the open sandbox started with\r\n")
+        self.exchange.mkdir(parents=True, exist_ok=True)
+        with patch.object(persona, "write_if_changed", wraps=persona.write_if_changed) as writes:
+            rc = self.persona(processes=lambda: {"WindowsSandbox.exe"})
+        self.assertEqual(rc, 1)
+        self.assertIn("close the sandbox and run again; kit scripts changed (sandbox-logon.ps1)", "\n".join(self.lines))
+        self.assertEqual(self.lines[-1], "RESULT: FAIL")
+        self.assertEqual(logon.read_bytes(), b"# the script the open sandbox started with\r\n")
+        self.assertFalse([c for c in writes.call_args_list if Path(c.args[0]).parent == self.kit])
+        self.assertEqual(list(self.kit.glob("*.tmp")), [])
+
+    def test_a_locked_target_fails_and_leaves_no_staging_file(self):
+        self.cache_kit()
+        (self.kit / "open-viewer.ps1").write_bytes(b"old")
+
+        def locked(src, dst):
+            raise PermissionError(32, "The process cannot access the file because it is being used by another process")
+        with patch("os.replace", locked):
+            self.assertEqual(self.persona(), 1)
+        self.assertIn("being used by another process", "\n".join(self.lines))
+        self.assertEqual(self.launched, [])
+        self.assertEqual([p.name for p in self.kit.iterdir() if p.name.endswith(".tmp")], [])
+        self.assertEqual((self.kit / "open-viewer.ps1").read_bytes(), b"old")
 
     def test_a_failed_sandbox_setup_is_reported_from_its_log(self):
         def launch(argv):
