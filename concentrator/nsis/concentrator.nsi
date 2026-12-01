@@ -4,7 +4,7 @@
 Unicode true
 RequestExecutionLevel user
 !ifndef VERSION
-  !define VERSION "0.1.0"
+  !define VERSION "0.1.1"
 !endif
 !ifdef OUTFILE
   OutFile "${OUTFILE}"
@@ -68,6 +68,14 @@ Section "Install"
   SetOutPath "$INSTDIR"
   File "ecosystem-status.cmd"
   WriteUninstaller "$INSTDIR\uninstall.exe"
+  DetailPrint "Writing the Start Menu and Startup entries from the local configuration"
+  nsExec::ExecToLog '"$SYSDIR\cmd.exe" /c ""$INSTDIR\ecosystem-status.cmd" shortcuts"'
+  Pop $0
+  ${If} $0 != 0
+    DetailPrint "The shortcuts step ended with $0. Fix the line above, then run: ecosystem-status.cmd shortcuts"
+    SetErrorLevel 3
+  ${EndIf}
+  ; The uninstall entry comes last: a script polling DisplayVersion sees the new version only once files and entries are in place.
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayName" "${PRODUCT}"
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${UNINST_KEY}" "Publisher" "ecosystem"
@@ -76,13 +84,6 @@ Section "Install"
   WriteRegStr HKCU "${UNINST_KEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoRepair" 1
-  DetailPrint "Writing the Start Menu and Startup entries from the local configuration"
-  nsExec::ExecToLog '"$SYSDIR\cmd.exe" /c ""$INSTDIR\ecosystem-status.cmd" shortcuts"'
-  Pop $0
-  ${If} $0 != 0
-    DetailPrint "The shortcuts step ended with $0. Fix the line above, then run: ecosystem-status.cmd shortcuts"
-    SetErrorLevel 3
-  ${EndIf}
   ; Start the server now, as the Startup entry will at the next logon. A test install whose entries go elsewhere starts nothing.
   ${If} ${FileExists} "$SMSTARTUP\Ecosystem Concentrator.lnk"
     ExecShell "open" "$SMSTARTUP\Ecosystem Concentrator.lnk"

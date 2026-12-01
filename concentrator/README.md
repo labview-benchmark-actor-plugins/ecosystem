@@ -21,7 +21,10 @@ The installer is per user: it never asks for administrator rights and writes onl
 1. Write the configuration first (next section), so the installer can create the entries from it.
 2. Run `concentrator-installer.exe`. It installs into `%LOCALAPPDATA%\Programs\EcosystemConcentrator`, registers the uninstaller under
    *Installed apps*, runs `shortcuts` and starts the server. A silent install is `concentrator-installer.exe /S`; `/D=<folder>` (last
-   argument, no quotes) picks another folder.
+   argument, no quotes) picks another folder. The installer leaves `serve` running, so `Start-Process -Wait` on the installer waits on
+   the server and never returns: start it with `/S` and no `-Wait`, then poll
+   `HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\EcosystemConcentrator` until its `DisplayVersion` is the new version (the
+   installer writes that entry last).
 3. To update, run a newer installer over the old one: it stops the running server, replaces every file, rewrites the entries (which is
    how the laptop Open WebUI entry point follows the configuration) and starts the server again.
 4. To uninstall, use *Installed apps* or `uninstall.exe /S` in the install folder. It stops the server, then removes the program, the
@@ -52,10 +55,10 @@ uninstaller keeps it. Start from [`concentrator.example.json`](concentrator.exam
 | `workstation_ollama_port` | Optional; Ollama's port on the workstation's loopback (default 11434) |
 | `thirdparty_owui_url` | The laptop's Open WebUI entry point |
 | `owui_origins` | The Open WebUI origins (scheme, host, port) whose pages may call this server; no other origin gets CORS headers |
-| `members` | `owner/repo` list: last default-branch workflow run, latest release, open PR and issue counts |
+| `members` | `owner/repo` list: last default-branch workflow run, newest release (a pre-release is shown as `<tag> (pre-release)`), open PR and issue counts |
 | `handoff` | `{repo, issue, comment_id, first_column}`: the handoff table (first column and a trimmed status) |
 | `billing` | `{user, included_credits}`: this month's Copilot usage (credits, gross, net) and the credits left |
-| `requirement_sources` | `[{repo, path}]`: requirement files whose rows are counted by status |
+| `requirement_sources` | `[{repo, path, status_column}]`: requirement files whose rows are counted by state; `status_column` is optional (default `Status`, any case) |
 | `serve_port` | The local port, 1024–65535 (default 8765) |
 
 `gh` must be logged in as you (`gh auth status`); the concentrator ignores `GH_TOKEN` and `GITHUB_TOKEN`.
@@ -77,23 +80,30 @@ WebUI.
 Each collector has a timeout. A failure shows `unknown` with a one-line reason and never stops the others. Times are the laptop's local
 time.
 
-- **members**: `gh api` with your login.
+- **members**: `gh api` with your login. The release is the newest published one, pre-releases included (GraphQL's `latestRelease`
+  skips pre-releases); drafts are skipped.
 - **handoff**: the issue body or comment of `handoff`.
 - **billing**: `gh api /users/<user>/settings/billing/usage?year=Y&month=M`, products matching `copilot`.
 - **workstation**: one `ssh -o BatchMode=yes -o ConnectTimeout=8 <alias>` with read-only commands (`systemctl is-active` of Open WebUI,
   `systemctl list-units 'postgresql*'`, Ollama's version over the workstation's loopback, `df -h /`), and an HTTP GET of
-  `<workstation_owui_url>/api/version` from the laptop. It never writes, restarts or connects to PostgreSQL.
+  `<workstation_owui_url>/api/version` from the laptop. It never writes, restarts or connects to PostgreSQL. If Ollama does not answer,
+  the reason names the port and curl's exit code (7: nothing answers on that port; check `workstation_ollama_port`).
 - **laptop**: Windows Sandbox present, `docker desktop status` (never starts Docker Desktop), Ollama at `127.0.0.1:11434`, Python's
   version, and whether `thirdparty_owui_url` answers.
-- **requirements**: each file through `gh api repos/<repo>/contents/<path>`; rows whose status starts with Verified, Partial, Planned,
-  Implemented or specified.
+- **requirements**: each file through `gh api repos/<repo>/contents/<path>`; rows whose state starts with Verified, Partial, Planned,
+  Implemented or specified. In each table the state is read from the column named `status_column` (default `Status`, matched in any
+  case); a table without that column uses its first column whose filled cells mostly start with one of those states, such as a
+  `Verification` column with cells like `Verified: ...` or `Planned: ...`. A file where no table has such a column is `unknown` with
+  that reason, not 0 rows. The page shows which column was counted.
+
+Every `unknown`, whether a whole section or a single value inside one, carries a one-line reason.
 
 ## Build the installer kit
 
 From a clean checkout of the commit to release (the folder name is the first 12 hex digits of that commit):
 
 ```
-python -m concentrator.kit build --out kit-concentrator\<12-hex commit> --release-tag concentrator-v0.1.0
+python -m concentrator.kit build --out kit-concentrator\<12-hex commit> --release-tag concentrator-v0.1.1
 python -m concentrator.kit verify kit-concentrator\<12-hex commit>
 ```
 

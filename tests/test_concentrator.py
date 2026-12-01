@@ -64,7 +64,8 @@ def cfg(**over):
     return c
 
 
-MEMBER = {"data": {"repository": {"defaultBranchRef": {"name": "main"}, "latestRelease": {"tagName": "v1.2.0"},
+MEMBER = {"data": {"repository": {"defaultBranchRef": {"name": "main"},
+                                  "releases": {"nodes": [{"tagName": "v1.2.0", "isPrerelease": False, "isDraft": False}]},
                                   "pullRequests": {"totalCount": 2}, "issues": {"totalCount": 5}}}}
 RUNS = {"workflow_runs": [{"conclusion": "failure", "name": "ci", "updated_at": "2026-12-01T13:00:00Z"}]}
 
@@ -135,13 +136,32 @@ class TestMembers(unittest.TestCase):
         run = FakeRun(("graphql", ok(MEMBER)), ("actions/runs", ok(RUNS)))
         s = collectors.collect_members(cfg(members=["o/r"]), run)
         row = s["rows"][0]
-        self.assertEqual((s["state"], row["state"], row["ci"], row["release"], row["open_prs"], row["open_issues"]),
-                         ("ok", "ok", "failure", "v1.2.0", 2, 5))
+        self.assertEqual((s["state"], row["state"], row["ci"], row["release"], row["prerelease"], row["open_prs"],
+                          row["open_issues"]), ("ok", "ok", "failure", "v1.2.0", False, 2, 5))
         self.assertNotIn("Z", row["ci_at"])
         self.assertRegex(row["ci_at"], r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$")
         argv = run.calls[1][0]
         self.assertIn("repos/o/r/actions/runs?branch=main&status=completed&per_page=1", argv)
         self.assertEqual(argv[:2], ["gh", "api"])
+
+    def test_the_newest_release_counts_even_as_a_pre_release(self):
+        member = json.loads(json.dumps(MEMBER))
+        member["data"]["repository"]["releases"]["nodes"] = [
+            {"tagName": "v9.9.9", "isPrerelease": False, "isDraft": True},
+            {"tagName": "concentrator-v0.1.0", "isPrerelease": True, "isDraft": False},
+            {"tagName": "v0.1.0", "isPrerelease": False, "isDraft": False}]
+        run = FakeRun(("graphql", ok(member)), ("actions/runs", ok(RUNS)))
+        row = collectors.collect_members(cfg(members=["o/r"]), run)["rows"][0]
+        self.assertEqual((row["release"], row["prerelease"]), ("concentrator-v0.1.0", True))
+        query = next(a for a in run.calls[0][0] if a.startswith("query="))
+        self.assertIn("releases(first:10,orderBy:{field:CREATED_AT,direction:DESC}){nodes{tagName isPrerelease isDraft}}", query)
+        self.assertNotIn("latestRelease", query)
+        doc = sample_doc()
+        doc["sections"]["members"]["rows"][0].update(release="concentrator-v0.1.0", prerelease=True)
+        self.assertIn("<td>concentrator-v0.1.0 (pre-release)</td>", render.page(doc))
+        member["data"]["repository"]["releases"]["nodes"] = []
+        row = collectors.collect_members(cfg(members=["o/r"]), FakeRun(("graphql", ok(member)), ("actions/runs", ok(RUNS))))["rows"][0]
+        self.assertEqual((row["release"], row["prerelease"]), ("none", False))
 
     def test_gh_failure_is_unknown_with_a_reason(self):
         s = collectors.collect_members(cfg(members=["o/r", "not a repo"]), FakeRun(("graphql", gh_fail("Could not resolve"))))
@@ -247,7 +267,7 @@ class TestWorkstation(unittest.TestCase):
         http = FakeHttp({"http://workstation.example:8080/api/version": (200, b'{"version":"0.13.4"}')})
         s = collectors.collect_workstation(cfg(**WS), run, http)
         self.assertEqual((s["state"], s["owui_unit"], s["ollama"], s["disk_root"]["use"], s["owui_http"]["version"]),
-                         ("ok", "active", "0.12.3", "40%", "0.13.4"))
+                         ("ok", "active", {"state": "ok", "version": "0.12.3"}, "40%", "0.13.4"))
         self.assertEqual([p["active"] for p in s["postgres"]], ["active", "active"])
         argv = run.calls[0][0]
         self.assertEqual(argv[:6], ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "ws"])
@@ -259,8 +279,23 @@ class TestWorkstation(unittest.TestCase):
         for word in ("restart", "start ", "stop", "enable", "disable", "rm ", ">", "psql", "tee", "kill", "sudo", "-X POST"):
             self.assertNotIn(word, script.replace("is-active", ""))
         self.assertIn("systemctl is-active open-webui.service", script)
-        self.assertIn("curl -s --max-time 5 http://127.0.0.1:11434/api/version", script)
+        self.assertIn("curl -s --max-time 5 http://127.0.0.1:11434/api/version || echo curl exit $?", script)
         self.assertIn("df -h /", script)
+
+    def test_an_unanswered_ollama_and_disk_are_unknown_with_a_reason(self):
+        cases = [("curl exit 7", "Ollama at 127.0.0.1:11435 on the workstation did not answer (curl exit 7: nothing answers on that port)"),
+                 ("curl exit 99", "Ollama at 127.0.0.1:11435 on the workstation did not answer (curl exit 99)"),
+                 ("404 page not found", "Ollama at 127.0.0.1:11435 on the workstation did not answer with JSON: 404 page not found"),
+                 ("{}", "Ollama at 127.0.0.1:11435 on the workstation gave no version")]
+        for answer, reason in cases:
+            remote = f"@@owui\n@@pg\n@@ollama\n{answer}\n@@df\n"
+            s = collectors.collect_workstation(cfg(**WS, workstation_ollama_port=11435), FakeRun(("ssh", (0, remote, ""))), FakeHttp({}))
+            self.assertEqual((s["state"], s["ollama"]), ("ok", {"state": "unknown", "reason": reason}))
+        self.assertEqual(s["disk_root"], {"state": "unknown", "reason": "df -h / printed no usable line"})
+        self.assertEqual(s["owui_unit"], "no answer from systemctl is-active")
+        s = collectors.collect_workstation(cfg(**WS), FakeRun(("ssh", (0, "@@owui\nactive\n", ""))), FakeHttp({}))
+        self.assertEqual(s["ollama"]["reason"], "the workstation's answer has no Ollama part")
+        self.assertIn("ollama unknown (the workstation's answer has no Ollama part)", render.summary(s, "workstation"))
 
     def test_ssh_failure_is_unknown_but_keeps_the_web_check(self):
         run = FakeRun(("ssh", (255, "", "ssh: connect to host ws port 22: Connection timed out\n")))
@@ -299,12 +334,21 @@ class TestLaptop(unittest.TestCase):
     def test_failures_are_unknown(self):
         run = FakeRun(("docker", collectors.ToolError("docker is not installed or not on PATH")))
         s = collectors.collect_laptop(cfg(thirdparty_owui_url="https://chat.example"), run, FakeHttp({}), {}, lambda p: True)
-        self.assertEqual((s["sandbox"], s["docker"]["state"], s["ollama"]["state"], s["thirdparty_owui"]["state"]),
+        self.assertEqual((s["sandbox"]["state"], s["docker"]["state"], s["ollama"]["state"], s["thirdparty_owui"]["state"]),
                          ("unknown", "unknown", "unknown", "unknown"))
+        self.assertIn("windir", s["sandbox"]["reason"])
         self.assertIn("refused", s["thirdparty_owui"]["reason"])
         s = collectors.collect_laptop(cfg(), FakeRun(("docker", (3, "", "boom"))), FakeHttp({}), self.ENV, lambda p: True)
         self.assertIn("exit 3", s["docker"]["reason"])
         self.assertIn("not set", s["thirdparty_owui"]["reason"])
+
+    def test_odd_answers_are_unknown_with_a_reason(self):
+        http = FakeHttp({"http://127.0.0.1:11434/api/version": (200, b"{}"), "https://chat.example": (503, b"")})
+        s = collectors.collect_laptop(cfg(thirdparty_owui_url="https://chat.example"), FakeRun(("docker", (0, "", ""))), http,
+                                      self.ENV, lambda p: True)
+        self.assertEqual(s["docker"], {"state": "unknown", "reason": "docker desktop status printed nothing"})
+        self.assertEqual(s["ollama"], {"state": "unknown", "reason": "the answer has no version"})
+        self.assertEqual(s["thirdparty_owui"], {"state": "unknown", "reason": "HTTP 503", "http": 503})
 
 
 SRS = """| ID | Requirement | Status |
@@ -319,17 +363,63 @@ SRS = """| ID | Requirement | Status |
 | Other | Columns |
 |---|---|
 | specified | x |
+| a note | y |
+| another note | z |
 """
+# Shaped like the member repositories' requirement tables, whose state is in a Verification column.
+WEI = """| ID | Requirement | Rationale | Acceptance | Verification |
+|---|---|---|---|---|
+| WEI-REQ-001 | a | r | x | Verified: WEI-TEST-001 passes |
+| WEI-REQ-002 | b | r | x | Partial: WEI-TEST-002 |
+| WEI-REQ-003 | c | r | x | Planned: WEI-TEST-001 |
+| WEI-REQ-004 | d | r | x | **Planned**: WEI-TEST-003 |
+| WEI-REQ-005 | e | r | x | |
+"""
+# Shaped like the ecosystem's docs/installer-spec/rtm.md: a Status column and a table without states.
+RTM = """| Requirement | Decision | Architecture | Test case | Status |
+|-------------|----------|--------------|-----------|--------|
+| INST-REQ-001 | D-R4-1 | ARCH-1 | INST-TC-001 | specified |
+| INST-REQ-002 | D-R4-1 | ARCH-1 | INST-TC-002 | Implemented |
+| INST-REQ-003 | D-R4-2 | ARCH-2 | INST-TC-003 | specified |
+
+| Decision | Requirements, or why none |
+|----------|---------------------------|
+| D-R1-1 | INST-REQ-033, INST-REQ-034 |
+"""
+
+
+def contents(text):
+    return ok({"encoding": "base64", "content": base64.b64encode(text.encode()).decode()})
 
 
 class TestRequirements(unittest.TestCase):
     def test_success_counts_rows_by_status(self):
-        content = base64.b64encode(SRS.encode()).decode()
-        run = FakeRun(("contents/docs/srs.md", ok({"encoding": "base64", "content": content})))
+        run = FakeRun(("contents/docs/srs.md", contents(SRS)))
         s = collectors.collect_requirements(cfg(requirement_sources=[{"repo": "o/r", "path": "docs/srs.md"}]), run)
         row = s["rows"][0]
         self.assertEqual(row["counts"], {"Verified": 1, "Partial": 1, "Planned": 1, "Implemented": 1, "specified": 1})
-        self.assertEqual(row["total"], 5)
+        self.assertEqual((row["total"], row["columns"]), (5, ["Status"]))
+
+    def test_a_verification_column_is_found_by_name_or_by_its_states(self):
+        run = FakeRun(("contents/wei.md", contents(WEI)), ("contents/rtm.md", contents(RTM)))
+        sources = [{"repo": "o/wei", "path": "wei.md", "status_column": "verification"}, {"repo": "o/wei", "path": "wei.md"},
+                   {"repo": "o/eco", "path": "rtm.md"}, {"repo": "o/eco", "path": "rtm.md", "status_column": "Verification"}]
+        rows = collectors.collect_requirements(cfg(requirement_sources=sources), run)["rows"]
+        wei = {"Verified": 1, "Partial": 1, "Planned": 2, "Implemented": 0, "specified": 0}
+        rtm = {"Verified": 0, "Partial": 0, "Planned": 0, "Implemented": 1, "specified": 2}
+        self.assertEqual([(r["state"], r["columns"], r["counts"], r["total"]) for r in rows],
+                         [("ok", ["Verification"], wei, 4), ("ok", ["Verification"], wei, 4),
+                          ("ok", ["Status"], rtm, 3), ("ok", ["Status"], rtm, 3)])
+        page = render.page({**sample_doc(), "sections": {"requirements": {"state": "ok", "rows": rows[:1]}}})
+        self.assertIn("<td>Verification</td><td>1 Verified, 1 Partial, 2 Planned</td>", page)
+
+    def test_a_file_without_a_state_column_is_unknown(self):
+        run = FakeRun(("contents", contents("| Decision | Note |\n|---|---|\n| D1 | Planned later? no |\n| D2 | x |\n| D3 | y |\n")))
+        src = [{"repo": "o/r", "path": "a.md", "status_column": "Verification"}, {"repo": "o/r", "path": "a.md", "status_column": " "}]
+        rows = collectors.collect_requirements(cfg(requirement_sources=src), run)["rows"]
+        self.assertEqual([r["state"] for r in rows], ["unknown", "unknown"])
+        self.assertTrue(rows[0]["reason"].startswith("no table has a Verification column or a column whose cells mostly start with"))
+        self.assertEqual(rows[1]["reason"], "status_column must be a column name")
 
     def test_failures_are_unknown(self):
         src = [{"repo": "o/r", "path": "a.md"}, {"repo": "o/r", "path": "../x"}, "junk"]
@@ -390,6 +480,33 @@ class TestCollectAll(unittest.TestCase):
         self.assertFalse([t.name for t in threading.enumerate() if t.name.startswith("collector-")])
         self.assertTrue(all(0 < t <= 0.25 for t in timeouts), timeouts)
         self.assertLess(len(timeouts), 10)
+
+    def test_every_unknown_carries_a_reason(self):
+        no_conclusion = {"workflow_runs": [{"conclusion": None, "name": "ci", "updated_at": "2026-12-01T13:00:00Z"}]}
+        run = FakeRun(("graphql", ok(MEMBER)), ("actions/runs", ok(no_conclusion)), ("docker desktop status", (0, "", "")),
+                      ("ssh", (0, "@@owui\n@@pg\n@@ollama\ncurl exit 7\n@@df\n", "")),
+                      ("issues/comments", ok({"body": "no table"})), ("contents", contents("no table either")))
+        http = FakeHttp({"http://workstation.example:8080/api/version": (200, b"{}"), "http://127.0.0.1:11434/api/version": (200, b"{}"),
+                         "https://chat.example": (502, b"")})
+        c = cfg(**WS, members=["o/r"], handoff={"repo": "o/c", "issue": 372, "comment_id": 7}, thirdparty_owui_url="https://chat.example",
+                requirement_sources=[{"repo": "o/r", "path": "a.md"}])
+        doc = collectors.collect_all(c, run=run, http=http, now=NOW, env={}, exists=lambda p: False)
+
+        def bare(value, where):
+            if isinstance(value, dict):
+                found = [where] if value.get("state") == "unknown" and not value.get("reason") else []
+                if value.get("ci") == "unknown" and not value.get("ci_reason"):
+                    found.append(where + ".ci")
+                return found + [p for k, v in value.items() if k not in ("state", "ci") for p in bare(v, f"{where}.{k}")]
+            if isinstance(value, list):
+                return [p for i, v in enumerate(value) for p in bare(v, f"{where}[{i}]")]
+            return [where] if value == "unknown" else []
+
+        text = json.dumps(doc)
+        self.assertGreaterEqual(text.count('"unknown"'), 9)
+        self.assertEqual(bare(doc["sections"], "sections"), [])
+        self.assertNotIn("unknown ()", render.text(doc))
+        self.assertNotIn("unknown: <", render.page(doc))
 
     def test_times_are_local_hh_mm_ss_without_z_or_utc(self):
         doc = collectors.collect_all(cfg(), run=FakeRun(("docker", (1, "", "Is Docker Desktop running?"))), http=FakeHttp({}),

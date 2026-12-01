@@ -35,8 +35,12 @@ STATUS_TRIM = 200
 REASON_TRIM = 160
 # Tokens in the environment would override the operator's own gh login.
 GH_TOKEN_VARS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
+# `latestRelease` skips pre-releases, so the newest releases are listed instead and the first published one is shown.
 MEMBER_QUERY = ("query($owner:String!,$name:String!){repository(owner:$owner,name:$name){"
-                "defaultBranchRef{name} latestRelease{tagName} pullRequests(states:OPEN){totalCount} issues(states:OPEN){totalCount}}}")
+                "defaultBranchRef{name} releases(first:10,orderBy:{field:CREATED_AT,direction:DESC}){nodes{tagName isPrerelease isDraft}} "
+                "pullRequests(states:OPEN){totalCount} issues(states:OPEN){totalCount}}}")
+CURL_EXITS = {6: "the host name did not resolve", 7: "nothing answers on that port", 28: "it timed out",
+              127: "curl is not installed"}
 
 
 class ToolError(Exception):
@@ -108,6 +112,14 @@ def local_time(stamp):
         return ""
 
 
+def newest_release(repository):
+    """(tag, is a pre-release) of the newest published release, pre-releases included; ("none", False) without one."""
+    for node in ((repository.get("releases") or {}).get("nodes") or []):
+        if isinstance(node, dict) and not node.get("isDraft") and node.get("tagName"):
+            return str(node["tagName"]), bool(node.get("isPrerelease"))
+    return "none", False
+
+
 def collect_members(cfg, run):
     members = cfg.get("members")
     if not isinstance(members, list) or not members:
@@ -129,8 +141,8 @@ def collect_members(cfg, run):
             rows.append({"repo": repo, **unknown(e)})
             continue
         branch = (r.get("defaultBranchRef") or {}).get("name") or ""
-        row = {"repo": repo, "state": "ok", "default_branch": branch,
-               "release": (r.get("latestRelease") or {}).get("tagName") or "none",
+        release, prerelease = newest_release(r)
+        row = {"repo": repo, "state": "ok", "default_branch": branch, "release": release, "prerelease": prerelease,
                "open_prs": r["pullRequests"]["totalCount"], "open_issues": r["issues"]["totalCount"]}
         if not branch:
             row.update(ci="unknown", ci_reason="no default branch")
@@ -143,6 +155,8 @@ def collect_members(cfg, run):
                 else:
                     row.update(ci=last.get("conclusion") or "unknown", ci_workflow=last.get("name") or "",
                                ci_at=local_time(last.get("updated_at")))
+                    if not last.get("conclusion"):
+                        row.update(ci_reason="the last completed run has no conclusion")
             except (ToolError, AttributeError, TypeError) as e:
                 row.update(ci="unknown", ci_reason=one_line(e))
         rows.append(row)
@@ -249,14 +263,33 @@ def collect_billing(cfg, run, now):
 
 
 def remote_script(unit, ollama_port):
-    """Read-only: is-active, list-units, one GET on the workstation's loopback, df."""
+    """Read-only: is-active, list-units, one GET on the workstation's loopback (curl's exit code if it fails), df."""
     return (f"echo @@owui; systemctl is-active {unit}; "
             "echo @@pg; systemctl list-units --type=service --all --no-legend --plain 'postgresql*'; "
-            f"echo @@ollama; curl -s --max-time 5 http://127.0.0.1:{ollama_port}/api/version; echo; "
+            f"echo @@ollama; curl -s --max-time 5 http://127.0.0.1:{ollama_port}/api/version || echo curl exit $?; echo; "
             "echo @@df; df -h /")
 
 
-def parse_remote(out):
+def ollama_answer(lines, port):
+    where = f"Ollama at 127.0.0.1:{port} on the workstation"
+    if lines is None:
+        return unknown("the workstation's answer has no Ollama part")
+    text = " ".join(lines)
+    failed = re.search(r"curl exit (\d+)$", text)
+    if failed:
+        code = int(failed[1])
+        hint = CURL_EXITS.get(code)
+        return unknown(f"{where} did not answer (curl exit {code}" + (f": {hint})" if hint else ")"))
+    if not text:
+        return unknown(f"{where} gave an empty answer")
+    try:
+        version = json.loads(text).get("version")
+    except (ValueError, AttributeError):
+        return unknown(f"{where} did not answer with JSON: {text}")
+    return {"state": "ok", "version": str(version)} if version else unknown(f"{where} gave no version")
+
+
+def parse_remote(out, ollama_port=11434):
     parts, key = {}, None
     for line in out.splitlines():
         if line.startswith("@@"):
@@ -271,17 +304,14 @@ def parse_remote(out):
         cols = line.split()
         if len(cols) >= 3 and cols[0].startswith("postgresql"):
             pg.append({"unit": cols[0], "active": cols[2]})
-    try:
-        ollama = json.loads(" ".join(parts.get("ollama", [])) or "null").get("version") or "unknown"
-    except (ValueError, AttributeError):
-        ollama = "unknown"
-    disk = {}
+    ollama = ollama_answer(parts.get("ollama"), ollama_port)
+    disk = unknown("df -h / printed no usable line")
     df = parts.get("df", [])
     if len(df) >= 2:
         cols = df[-1].split()
         if len(cols) >= 5:
             disk = {"size": cols[1], "used": cols[2], "avail": cols[3], "use": cols[4]}
-    owui = parts["owui"][0] if parts["owui"] else "unknown"
+    owui = parts["owui"][0] if parts["owui"] else "no answer from systemctl is-active"
     return {"owui_unit": owui, "postgres": pg, "ollama": ollama, "disk_root": disk}
 
 
@@ -290,9 +320,10 @@ def owui_version(http, url, direct):
     if status != 200:
         return {"state": "unknown", "reason": f"HTTP {status}"}
     try:
-        return {"state": "ok", "version": json.loads(body).get("version") or "unknown"}
+        version = json.loads(body).get("version")
     except (ValueError, AttributeError):
         return {"state": "unknown", "reason": "the answer is not JSON"}
+    return {"state": "ok", "version": str(version)} if version else unknown("the answer has no version")
 
 
 def http_url(value):
@@ -322,7 +353,7 @@ def collect_workstation(cfg, run, http):
         if rc == 255:
             lines = [line for line in err.splitlines() if line.strip()]
             raise ToolError("ssh: " + (lines[-1] if lines else "exit 255"))
-        facts = parse_remote(out)
+        facts = parse_remote(out, port)
     except ToolError as e:
         return unknown(e, owui_http=web)
     return {"state": "ok", **facts, "owui_http": web}
@@ -333,7 +364,7 @@ def docker_state(out):
     if m:
         return m[1].strip().lower()
     lines = [line for line in out.splitlines() if line.strip()]
-    return one_line(lines[0], 60) if lines else "unknown"
+    return one_line(lines[0], 60) if lines else None
 
 
 def collect_laptop(cfg, run, http, env=None, exists=os.path.exists):
@@ -342,11 +373,12 @@ def collect_laptop(cfg, run, http, env=None, exists=os.path.exists):
     if windir:
         sandbox = "present" if exists(os.path.join(windir, "System32", "WindowsSandbox.exe")) else "absent"
     else:
-        sandbox = "unknown"
+        sandbox = unknown("neither windir nor SystemRoot is set, so WindowsSandbox.exe cannot be looked up")
     try:
         rc, out, err = run(["docker", "desktop", "status"], DOCKER_TIMEOUT)
         if rc == 0:
-            docker = {"state": "ok", "status": docker_state(out)}
+            status = docker_state(out)
+            docker = {"state": "ok", "status": status} if status else unknown("docker desktop status printed nothing")
         elif re.search(r"(?i)is docker desktop running|not running", out + err):
             docker = {"state": "ok", "status": "not running"}
         else:
@@ -363,26 +395,46 @@ def collect_laptop(cfg, run, http, env=None, exists=os.path.exists):
     else:
         try:
             status, _ = http(url, HTTP_TIMEOUT, False)
-            third = {"state": "ok" if status < 500 else "unknown", "http": status}
+            third = {"state": "ok", "http": status} if status < 500 else unknown(f"HTTP {status}", http=status)
         except ToolError as e:
             third = unknown(e)
     return {"state": "ok", "sandbox": sandbox, "docker": docker, "ollama": ollama,
             "python": sys.version.split()[0], "thirdparty_owui": third}
 
 
-def count_requirements(text):
+def requirement_state(cell):
+    cell = plain(cell).lower()
+    return next((s for s in REQUIREMENT_STATES if cell.startswith(s.lower())), None)
+
+
+def requirement_column(header, rows, name="status"):
+    """The column named `name` (any case); without one, the first column whose filled cells mostly start with a known state."""
+    wanted = name.strip().lower()
+    for n, cell in enumerate(header):
+        if cell.lower() == wanted:
+            return n
+    for n in range(len(header)):
+        cells = [r[n] for r in rows if n < len(r) and plain(r[n])]
+        if cells and 2 * sum(requirement_state(c) is not None for c in cells) > len(cells):
+            return n
+    return None
+
+
+def count_requirements(text, column="status"):
+    """Returns (rows counted by state, the header names the counts came from); a table without such a column is skipped."""
     counts = dict.fromkeys(REQUIREMENT_STATES, 0)
+    used = []
     for header, rows in tables(text):
-        col = next((n for n, c in enumerate(header) if c.lower() == "status"), None)
+        col = requirement_column(header, rows, column)
         if col is None:
             continue
+        if header[col] not in used:
+            used.append(header[col])
         for r in rows:
-            cell = plain(r[col]).lower() if col < len(r) else ""
-            for state in REQUIREMENT_STATES:
-                if cell.startswith(state.lower()):
-                    counts[state] += 1
-                    break
-    return counts
+            state = requirement_state(r[col]) if col < len(r) else None
+            if state:
+                counts[state] += 1
+    return counts, used
 
 
 def collect_requirements(cfg, run):
@@ -393,8 +445,12 @@ def collect_requirements(cfg, run):
     for s in sources:
         repo = s.get("repo") if isinstance(s, dict) else None
         path = s.get("path") if isinstance(s, dict) else None
+        column = s.get("status_column", "status") if isinstance(s, dict) else "status"
         if not isinstance(repo, str) or not REPO.match(repo) or not isinstance(path, str) or not path or ".." in path:
             rows.append({"repo": str(repo), "path": str(path), **unknown("needs a repo and a path")})
+            continue
+        if not isinstance(column, str) or not column.strip():
+            rows.append({"repo": repo, "path": path, **unknown("status_column must be a column name")})
             continue
         try:
             data = gh_json(run, f"repos/{repo}/contents/{urllib.parse.quote(path.lstrip('/'))}")
@@ -404,8 +460,14 @@ def collect_requirements(cfg, run):
         except (ToolError, AttributeError, ValueError) as e:
             rows.append({"repo": repo, "path": path, **unknown(e)})
             continue
-        counts = count_requirements(text)
-        rows.append({"repo": repo, "path": path, "state": "ok", "counts": counts, "total": sum(counts.values())})
+        counts, used = count_requirements(text, column)
+        if not used:
+            rows.append({"repo": repo, "path": path,
+                         **unknown(f"no table has a {column.strip()} column or a column whose cells mostly start with "
+                                   + ", ".join(REQUIREMENT_STATES))})
+            continue
+        rows.append({"repo": repo, "path": path, "state": "ok", "columns": used, "counts": counts,
+                     "total": sum(counts.values())})
     return {"state": "ok", "rows": rows}
 
 

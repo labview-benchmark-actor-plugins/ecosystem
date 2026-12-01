@@ -16,6 +16,11 @@ def _state(value):
     return str(value)
 
 
+def release_label(row):
+    release = row.get("release", "")
+    return f"{release} (pre-release)" if row.get("prerelease") else release
+
+
 def summary(section, name):
     if section.get("state") == "unknown":
         return f"unknown: {section.get('reason', '')}"
@@ -35,16 +40,17 @@ def summary(section, name):
         pg = section.get("postgres", [])
         active = sum(1 for p in pg if p["active"] == "active")
         disk = section.get("disk_root", {})
-        return (f"open-webui {section.get('owui_unit')}, postgres {active}/{len(pg)} active, ollama {section.get('ollama')}, "
-                f"/ {disk.get('use', '?')} used, web {_state(section.get('owui_http', {}))}")
+        root = f"/ {disk['use']} used" if "use" in disk else f"/ {_state(disk)}"
+        return (f"open-webui {section.get('owui_unit')}, postgres {active}/{len(pg)} active, ollama {_state(section.get('ollama'))}, "
+                f"{root}, web {_state(section.get('owui_http', {}))}")
     if name == "laptop":
-        return (f"sandbox {section['sandbox']}, docker {_state(section['docker'])}, ollama {_state(section['ollama'])}, "
+        return (f"sandbox {_state(section['sandbox'])}, docker {_state(section['docker'])}, ollama {_state(section['ollama'])}, "
                 f"python {section['python']}, third-party Open WebUI {_state(section['thirdparty_owui'])}")
     if name == "requirements":
         parts = []
         for r in section["rows"]:
             if r.get("state") != "ok":
-                parts.append(f"{r['repo']} {r['path']}: unknown")
+                parts.append(f"{r['repo']} {r['path']}: unknown ({r.get('reason', '')})")
             else:
                 found = ", ".join(f"{v} {k}" for k, v in r["counts"].items() if v) or "0 rows"
                 parts.append(f"{r['repo']} {r['path']}: {found}")
@@ -87,7 +93,7 @@ def _body(name, s):
     if s.get("state") == "unknown" and not s.get("owui_http"):
         return f'<p class="unknown">unknown: {_e(s.get("reason", ""))}</p>'
     if name == "members":
-        rows = [(r["repo"], _ci(r), r.get("ci_workflow", ""), r.get("ci_at", ""), r.get("release", ""),
+        rows = [(r["repo"], _ci(r), r.get("ci_workflow", ""), r.get("ci_at", ""), release_label(r),
                  r.get("open_prs", ""), r.get("open_issues", "")) for r in s["rows"]]
         return _table(("Repository", "Last CI run (default branch)", "Workflow", "At (local)", "Latest release", "Open PRs",
                        "Open issues"), rows)
@@ -97,10 +103,11 @@ def _body(name, s):
         rows = []
         for r in s["rows"]:
             if r.get("state") != "ok":
-                rows.append((r["repo"], r["path"], (f"unknown: {r.get('reason', '')}", "unknown")))
+                rows.append((r["repo"], r["path"], "", (f"unknown: {r.get('reason', '')}", "unknown")))
             else:
-                rows.append((r["repo"], r["path"], ", ".join(f"{v} {k}" for k, v in r["counts"].items() if v) or "0 rows"))
-        return _table(("Repository", "File", "Rows by status"), rows)
+                rows.append((r["repo"], r["path"], ", ".join(r.get("columns", [])),
+                             ", ".join(f"{v} {k}" for k, v in r["counts"].items() if v) or "0 rows"))
+        return _table(("Repository", "File", "Column", "Rows by status"), rows)
     pairs = []
     if s.get("state") == "unknown":
         pairs.append(("ssh", (f"unknown: {s.get('reason', '')}", "unknown")))

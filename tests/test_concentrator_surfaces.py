@@ -377,6 +377,13 @@ class TestNsis(unittest.TestCase):
         self.assertLess(uninstall.index(stop), uninstall.index("shortcuts --remove"))
         self.assertIn('Delete "$LOCALAPPDATA\\Ecosystem\\status\\server.json"', uninstall)
 
+    def test_the_uninstall_entry_is_written_once_the_install_is_done(self):
+        install = self.text.split('Section "Install"')[1].split("SectionEnd")[0]
+        version = install.index('"DisplayVersion" "${VERSION}"')
+        self.assertLess(install.index('ecosystem-status.cmd" shortcuts"'), version)
+        self.assertLess(install.index('WriteUninstaller "$INSTDIR\\uninstall.exe"'), version)
+        self.assertLess(version, install.index("ExecShell"))
+
     def test_the_launcher_sets_pythonpath_to_its_folder(self):
         cmd = (PKG / "nsis" / "ecosystem-status.cmd").read_text(encoding="utf-8")
         self.assertIn('set "PYTHONPATH=%~dp0."', cmd)
