@@ -45,7 +45,9 @@ whose URL is missing from the configuration is skipped and an older copy of it i
 
 The configuration is `%LOCALAPPDATA%\Ecosystem\concentrator.json`. It holds your private host names, so it is never committed and the
 uninstaller keeps it. Start from [`concentrator.example.json`](concentrator.example.json). The environment variable
-`ECOSYSTEM_CONCENTRATOR_CONFIG` points to another file; the status files and the `.wsb` are then written beside that file.
+`ECOSYSTEM_CONCENTRATOR_CONFIG` points to another file; the status files and the `.wsb` are then written beside that file. For a test
+install, `ECOSYSTEM_START_MENU_DIR` and `ECOSYSTEM_STARTUP_DIR` move the entries to other folders; with `ECOSYSTEM_STARTUP_DIR` set
+the installer starts no server, not even from a real install's Startup entry.
 
 | Key | Meaning |
 |---|---|

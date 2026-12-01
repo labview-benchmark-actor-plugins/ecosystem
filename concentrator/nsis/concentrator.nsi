@@ -84,8 +84,11 @@ Section "Install"
   WriteRegStr HKCU "${UNINST_KEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoRepair" 1
-  ; Start the server now, as the Startup entry will at the next logon. A test install whose entries go elsewhere starts nothing.
-  ${If} ${FileExists} "$SMSTARTUP\Ecosystem Concentrator.lnk"
+  ; Start the server now, as the Startup entry will at the next logon. A test install whose entries go elsewhere starts nothing,
+  ; even when a real install's entry sits in the Startup folder.
+  ReadEnvStr $1 ECOSYSTEM_STARTUP_DIR
+  ${If} $1 == ""
+  ${AndIf} ${FileExists} "$SMSTARTUP\Ecosystem Concentrator.lnk"
     ExecShell "open" "$SMSTARTUP\Ecosystem Concentrator.lnk"
   ${EndIf}
 SectionEnd
