@@ -8,7 +8,7 @@ installed.
 | Command | What it does |
 |---|---|
 | `ecosystem-status.cmd status [--json] [--html PATH]` | Collects the status, prints a short summary (or the JSON), writes `status.json` and `status.html` |
-| `ecosystem-status.cmd serve [--port N]` | Serves `/` (the page, reloads every 60 s), `/status.json` and `/openapi.json` on `127.0.0.1`; recollects at most once per 60 s |
+| `ecosystem-status.cmd serve [--port N]` | Serves `/` (the page, reloads every 60 s), `/status.json` and `/openapi.json` on `127.0.0.1`. Only the first status read waits for collection. After 60 s a read returns the last document and starts one background refresh; its replacement is available on a later read. |
 | `ecosystem-status.cmd stop` | Stops the server this configuration started (recorded with a random stop token in `status\server.json`); no other process is touched |
 | `ecosystem-status.cmd shortcuts [--remove]` | Writes (or removes) the Start Menu and Startup entries from the configuration |
 
