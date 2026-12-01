@@ -1,0 +1,69 @@
+"""The local configuration, %LOCALAPPDATA%\\Ecosystem\\concentrator.json. It holds the private hosts, so it is never committed."""
+import copy
+import json
+import os
+from pathlib import Path
+
+CONFIG_ENV = "ECOSYSTEM_CONCENTRATOR_CONFIG"
+CONFIG_NAME = "concentrator.json"
+DEFAULT_PORT = 8765
+
+DEFAULTS = {
+    "workstation_ssh_alias": "",
+    "workstation_owui_url": "",
+    "workstation_owui_unit": "open-webui.service",
+    "workstation_ollama_port": 11434,
+    "thirdparty_owui_url": "",
+    "owui_origins": [],
+    "members": [],
+    "handoff": {"repo": "", "issue": 0, "comment_id": 0, "first_column": "Stream"},
+    "billing": {"user": "", "included_credits": 0},
+    "requirement_sources": [],
+    "serve_port": DEFAULT_PORT,
+}
+
+
+class ConfigError(Exception):
+    """The configuration file exists but cannot be used."""
+
+
+def data_dir(env=None):
+    env = os.environ if env is None else env
+    base = env.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), ".local", "share")
+    return Path(base) / "Ecosystem"
+
+
+def config_path(env=None):
+    env = os.environ if env is None else env
+    override = env.get(CONFIG_ENV)
+    return Path(override) if override else data_dir(env) / CONFIG_NAME
+
+
+def status_dir(path):
+    """Generated files live beside the configuration file, so a test configuration keeps them out of the real folder."""
+    return Path(path).parent / "status"
+
+
+def load(path):
+    """Returns (config, note). A missing file gives the defaults and a note; a damaged one is a ConfigError."""
+    path = Path(path)
+    cfg = copy.deepcopy(DEFAULTS)
+    if not path.is_file():
+        return cfg, f"no configuration at {path}; using defaults"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as e:
+        raise ConfigError(f"cannot read {path}: {e}") from None
+    if not isinstance(data, dict):
+        raise ConfigError(f"{path} must hold a JSON object")
+    for key, value in data.items():
+        if isinstance(DEFAULTS.get(key), dict) and isinstance(value, dict):
+            cfg[key].update(value)
+        else:
+            cfg[key] = value
+    port = cfg["serve_port"]
+    if isinstance(port, bool) or not isinstance(port, int) or not 1024 <= port <= 65535:
+        raise ConfigError("serve_port must be a whole number from 1024 to 65535")
+    if not isinstance(cfg["owui_origins"], list) or not all(isinstance(o, str) for o in cfg["owui_origins"]):
+        raise ConfigError("owui_origins must be a list of origins such as \"https://chat.example\"")
+    return cfg, ""

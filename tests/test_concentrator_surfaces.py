@@ -1,0 +1,354 @@
+"""ecosystem-control#491: the concentrator's surfaces (127.0.0.1 server, OpenAPI, CORS), its entry points (.wsb, .url, .lnk), the
+per-user NSIS script and the kit. PowerShell, Windows Sandbox and makensis are never started: their calls are fakes."""
+import argparse
+import hashlib
+import http.client
+import inspect
+import json
+import re
+import tempfile
+import threading
+import unittest
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from unittest.mock import patch
+
+from concentrator import __version__, cli, config, kit, server, shortcuts
+
+ROOT = Path(__file__).resolve().parents[1]
+PKG = ROOT / "concentrator"
+NSI = PKG / "nsis" / "concentrator.nsi"
+ORIGIN = "https://chat.example"
+DOC = {"schema": 1, "version": __version__, "date": "2026-12-01", "time": "15:04:05", "sections": {}}
+
+
+class Out:
+    def __init__(self):
+        self.text = ""
+
+    def write(self, s):
+        self.text += s
+
+    def flush(self):
+        pass
+
+
+class TestServer(unittest.TestCase):
+    def setUp(self):
+        self.collected = 0
+
+        def collect():
+            self.collected += 1
+            return DOC
+
+        self.cache = server.StatusCache(collect)
+        self.srv = server.make_server(0, self.cache, [ORIGIN + "/"])
+        self.port = self.srv.server_address[1]
+        self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self.stop)
+
+    def stop(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        self.thread.join(5)
+
+    def request(self, method, path, headers=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.request(method, path, headers=headers or {})
+            r = conn.getresponse()
+            return r.status, dict(r.getheaders()), r.read()
+        finally:
+            conn.close()
+
+    def test_binds_the_loopback_only(self):
+        self.assertEqual(self.srv.server_address[0], "127.0.0.1")
+        self.assertEqual(server.HOST, "127.0.0.1")
+        self.assertNotIn("host", inspect.signature(server.make_server).parameters)
+        self.assertEqual(self.srv.socket.getsockname()[0], "127.0.0.1")
+
+    def test_page_json_and_404(self):
+        status, headers, body = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        self.assertTrue(headers["Content-Type"].startswith("text/html"))
+        self.assertIn(b'<meta http-equiv="refresh" content="60">', body)
+        status, headers, body = self.request("GET", "/status.json")
+        self.assertEqual((status, json.loads(body)["time"]), (200, "15:04:05"))
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        self.assertEqual(self.request("GET", "/other")[0], 404)
+        self.assertEqual(self.collected, 1)
+
+    def test_openapi_has_the_one_operation(self):
+        status, _, body = self.request("GET", "/openapi.json")
+        spec = json.loads(body)
+        self.assertEqual(status, 200)
+        self.assertTrue(spec["openapi"].startswith("3."))
+        self.assertEqual(spec["servers"], [{"url": f"http://127.0.0.1:{self.port}"}])
+        ops = [(path, method, op["operationId"]) for path, item in spec["paths"].items() for method, op in item.items()]
+        self.assertEqual(ops, [("/status.json", "get", "getEcosystemStatus")])
+        self.assertIn("application/json", spec["paths"]["/status.json"]["get"]["responses"]["200"]["content"])
+
+    def test_cors_only_for_the_configured_origins(self):
+        _, headers, _ = self.request("GET", "/status.json", {"Origin": ORIGIN})
+        self.assertEqual(headers["Access-Control-Allow-Origin"], ORIGIN)
+        self.assertEqual(headers["Vary"], "Origin")
+        _, headers, _ = self.request("GET", "/openapi.json", {"Origin": "https://other.example"})
+        self.assertNotIn("Access-Control-Allow-Origin", headers)
+        status, headers, _ = self.request("OPTIONS", "/status.json", {"Origin": ORIGIN, "Access-Control-Request-Method": "GET"})
+        self.assertEqual((status, headers["Access-Control-Allow-Origin"]), (204, ORIGIN))
+        self.assertEqual(headers["Access-Control-Allow-Methods"], "GET, OPTIONS")
+        self.assertEqual(self.request("OPTIONS", "/status.json", {"Origin": "https://other.example"})[0], 403)
+        self.assertEqual(self.request("OPTIONS", "/status.json", {"Origin": "null"})[0], 403)
+
+    def test_a_foreign_host_name_is_refused(self):
+        self.assertEqual(self.request("GET", "/status.json", {"Host": f"localhost:{self.port}"})[0], 200)
+        status, _, body = self.request("GET", "/status.json", {"Host": f"rebound.example:{self.port}"})
+        self.assertEqual((status, body), (403, b"forbidden host\n"))
+        self.assertEqual(self.collected, 1)
+
+    def test_a_port_in_use_is_a_clear_refusal(self):
+        err = Out()
+        with patch("sys.stderr", err):
+            rc = server.serve(self.port, server.StatusCache(lambda: DOC), [], Out())
+        self.assertEqual(rc, 2)
+        self.assertIn(f"cannot listen on 127.0.0.1:{self.port}", err.text)
+
+
+class TestStatusCache(unittest.TestCase):
+    def test_recollects_at_most_once_per_60_seconds(self):
+        now = [100.0]
+        written = []
+        cache = server.StatusCache(lambda: {"n": now[0]}, clock=lambda: now[0], on_collect=written.append)
+        self.assertEqual(cache.get(), {"n": 100.0})
+        now[0] = 159.9
+        self.assertEqual(cache.get(), {"n": 100.0})
+        now[0] = 160.0
+        self.assertEqual(cache.get(), {"n": 160.0})
+        self.assertEqual((cache.collections, len(written)), (2, 2))
+
+    def test_a_failed_write_keeps_serving(self):
+        def fail(doc):
+            raise OSError("disk full")
+        self.assertEqual(server.StatusCache(lambda: DOC, on_collect=fail).get(), DOC)
+
+
+WS_URL = "http://workstation.example:8080"
+
+
+class TestWsb(unittest.TestCase):
+    def test_matches_the_validated_sandbox_configuration(self):
+        text = shortcuts.wsb_xml(WS_URL)
+        self.assertEqual(text, (
+            "<Configuration>\r\n"
+            "  <Networking>Default</Networking>\r\n"
+            "  <vGPU>Disable</vGPU>\r\n"
+            "  <ClipboardRedirection>Disable</ClipboardRedirection>\r\n"
+            "  <PrinterRedirection>Disable</PrinterRedirection>\r\n"
+            "  <AudioInput>Disable</AudioInput>\r\n"
+            "  <VideoInput>Disable</VideoInput>\r\n"
+            "  <ProtectedClient>Enable</ProtectedClient>\r\n"
+            "  <MemoryInMB>4096</MemoryInMB>\r\n"
+            "  <LogonCommand>\r\n"
+            '    <Command>cmd.exe /c start "" "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe" --no-first-run '
+            "http://workstation.example:8080/</Command>\r\n"
+            "  </LogonCommand>\r\n"
+            "</Configuration>\r\n"))
+
+    def test_xml_content(self):
+        root = ET.fromstring(shortcuts.wsb_xml(WS_URL + "/app"))
+        self.assertEqual(root.tag, "Configuration")
+        self.assertIsNone(root.find("MappedFolders"))
+        self.assertEqual(root.findtext("Networking"), "Default")
+        for tag in ("vGPU", "ClipboardRedirection", "PrinterRedirection", "AudioInput", "VideoInput"):
+            self.assertEqual(root.findtext(tag), "Disable", tag)
+        self.assertEqual((root.findtext("ProtectedClient"), root.findtext("MemoryInMB")), ("Enable", "4096"))
+        self.assertTrue(root.findtext("LogonCommand/Command").endswith("--no-first-run http://workstation.example:8080/app"))
+        self.assertEqual(len(root), 9)
+
+    def test_unsafe_urls_are_refused(self):
+        for url in ("", "file:///c:/x", "http://a.example/x?y=1&z", 'http://a.example/" & calc', "http://a.example/<x>",
+                    "javascript:alert(1)", "http://a.example/%x^y", None):
+            with self.assertRaises(shortcuts.ShortcutError):
+                shortcuts.wsb_xml(url)
+
+
+class FakePs:
+    def __init__(self, rc=0, write=True):
+        self.rc, self.write, self.calls = rc, write, []
+
+    def __call__(self, env, values):
+        self.calls.append(values)
+        if self.write:
+            Path(values["ECO_LNK_PATH"]).write_bytes(b"lnk")
+        return self.rc, "" if self.rc == 0 else "Exception calling CreateShortcut"
+
+
+class TestShortcuts(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.cfg_path = self.dir / "data" / "concentrator.json"
+        self.cfg_path.parent.mkdir()
+        self.cfg_path.write_text("{}", encoding="utf-8")
+        self.menu, self.startup = self.dir / "menu" / "Ecosystem", self.dir / "startup"
+        self.env = {shortcuts.START_MENU_ENV: str(self.menu), shortcuts.STARTUP_ENV: str(self.startup), "SystemRoot": "C:\\Windows"}
+        self.cfg = dict(config.DEFAULTS, serve_port=8799, thirdparty_owui_url="https://chat.example",
+                        workstation_owui_url=WS_URL)
+
+    def test_writes_every_entry_point(self):
+        ps = FakePs()
+        lines, errors = shortcuts.refresh(self.cfg, self.cfg_path, self.env, ps)
+        self.assertEqual(errors, [])
+        self.assertEqual(sorted(p.name for p in self.menu.iterdir()),
+                         ["Ecosystem Status.url", "Laptop Open WebUI.url", "Workstation Open WebUI (Sandbox).lnk"])
+        self.assertEqual((self.menu / "Ecosystem Status.url").read_bytes(), b"[InternetShortcut]\r\nURL=http://127.0.0.1:8799/\r\n")
+        self.assertEqual((self.menu / "Laptop Open WebUI.url").read_bytes(), b"[InternetShortcut]\r\nURL=https://chat.example\r\n")
+        wsb = self.cfg_path.parent / "workstation-owui.wsb"
+        self.assertEqual(wsb.read_bytes(), shortcuts.wsb_xml(WS_URL).encode("utf-8"))
+        self.assertEqual([p.name for p in self.startup.iterdir()], ["Ecosystem Concentrator.lnk"])
+        sandbox, login = ps.calls
+        self.assertEqual(sandbox["ECO_LNK_TARGET"], str(Path("C:\\Windows") / "System32" / "WindowsSandbox.exe"))
+        self.assertEqual(sandbox["ECO_LNK_ARGS"], f'"{wsb}"')
+        self.assertEqual(login["ECO_LNK_ARGS"], "-m concentrator serve")
+        self.assertEqual(login["ECO_LNK_DIR"], str(PKG.parent))
+        self.assertIn("python", Path(login["ECO_LNK_TARGET"]).name.lower())
+        self.assertEqual(len(lines), 5)
+
+    def test_entries_without_a_setting_are_removed(self):
+        shortcuts.refresh(self.cfg, self.cfg_path, self.env, FakePs())
+        self.cfg.update(thirdparty_owui_url="", workstation_owui_url="http://a.example/?x=1")
+        lines, errors = shortcuts.refresh(self.cfg, self.cfg_path, self.env, FakePs())
+        self.assertEqual(errors, [])
+        self.assertEqual([p.name for p in self.menu.iterdir()], ["Ecosystem Status.url"])
+        self.assertFalse((self.cfg_path.parent / "workstation-owui.wsb").exists())
+        self.assertTrue(any(line.startswith("skipped Laptop Open WebUI") for line in lines))
+
+    def test_a_powershell_failure_is_reported_and_the_rest_is_written(self):
+        lines, errors = shortcuts.refresh(self.cfg, self.cfg_path, self.env, FakePs(rc=1, write=False))
+        self.assertEqual(len(errors), 2)
+        self.assertIn("PowerShell exit 1", errors[0])
+        self.assertTrue((self.menu / "Ecosystem Status.url").is_file())
+
+    def test_remove_keeps_the_configuration(self):
+        shortcuts.refresh(self.cfg, self.cfg_path, self.env, FakePs())
+        status = config.status_dir(self.cfg_path)
+        status.mkdir()
+        (status / "status.json").write_text("{}", encoding="utf-8")
+        (status / "status.html").write_text("", encoding="utf-8")
+        done = shortcuts.remove(self.cfg_path, self.env)
+        self.assertEqual(len([d for d in done if d.startswith("removed")]), 9)
+        self.assertFalse(self.menu.exists())
+        self.assertEqual(list(self.startup.iterdir()), [])
+        self.assertEqual([p.name for p in self.cfg_path.parent.iterdir()], ["concentrator.json"])
+
+    def test_default_folders_are_the_users_own(self):
+        start = Path("/a", "Microsoft", "Windows", "Start Menu", "Programs")
+        self.assertEqual(shortcuts.start_menu_dir({"APPDATA": "/a"}), start / "Ecosystem")
+        self.assertEqual(shortcuts.startup_dir({"APPDATA": "/a"}), start / "Startup")
+        with self.assertRaises(shortcuts.ShortcutError):
+            shortcuts.startup_dir({})
+        source = (PKG / "shortcuts.py").read_text(encoding="utf-8")
+        for word in ("schtasks", "ScheduledTask", "HKLM", "RunAs", "ProgramData", "CommonStartMenu"):
+            self.assertNotIn(word, source)
+
+    def test_cli_shortcuts_reports_a_failure_with_exit_1(self):
+        with patch.dict("os.environ", {config.CONFIG_ENV: str(self.cfg_path), **self.env}), \
+                patch("sys.stderr", Out()) as err:
+            rc = cli.main(["shortcuts"], out=Out(), ps=FakePs(rc=1, write=False))
+            self.assertEqual(rc, 1)
+            self.assertIn("ShortcutError", err.text)
+            self.assertEqual(cli.main(["shortcuts", "--remove"], out=Out()), 0)
+        self.assertFalse(self.menu.exists())
+
+
+class TestNsis(unittest.TestCase):
+    def setUp(self):
+        self.text = NSI.read_text(encoding="utf-8")
+
+    def test_installs_every_runtime_file_per_user(self):
+        files = set(re.findall(r'^\s*File "\$\{PKG\}\\([^"]+)"', self.text, re.M))
+        runtime = {p.name for p in PKG.glob("*.py") if p.name != "kit.py"}
+        self.assertEqual(files, runtime | {"concentrator.example.json", "README.md"})
+        self.assertTrue(all((PKG / f).is_file() for f in files))
+        self.assertIn("RequestExecutionLevel user", self.text)
+        self.assertIn(r'InstallDir "$LOCALAPPDATA\Programs\EcosystemConcentrator"', self.text)
+        self.assertNotIn("HKLM", self.text)
+        self.assertIn(f'!define VERSION "{__version__}"', self.text)
+
+    def test_runs_shortcuts_and_keeps_the_configuration(self):
+        self.assertIn('ecosystem-status.cmd" shortcuts"', self.text)
+        self.assertIn('ecosystem-status.cmd" shortcuts --remove"', self.text)
+        self.assertIn('DeleteRegKey HKCU "${UNINST_KEY}"', self.text)
+        self.assertNotIn("concentrator.json", self.text)
+        self.assertNotRegex(self.text, r'RMDir /r "\$LOCALAPPDATA\\Ecosystem')
+
+    def test_the_launcher_sets_pythonpath_to_its_folder(self):
+        cmd = (PKG / "nsis" / "ecosystem-status.cmd").read_text(encoding="utf-8")
+        self.assertIn('set "PYTHONPATH=%~dp0."', cmd)
+        self.assertIn("python -m concentrator %*", cmd)
+
+
+PINS = {"compile": {"defines": {"B": "2", "A": "1"}, "script_commands": ["Unicode true", "SetDateSave off"], "flags": ["-V2"]}}
+HEAD = "0123456789ab" + "c" * 28
+
+
+class TestKit(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+
+    def git(self, dirty=""):
+        def run(argv, cwd):
+            return dirty if argv[1] == "status" else HEAD + "\n"
+        return run
+
+    @staticmethod
+    def builder(repo, out):
+        Path(out).write_bytes(b"MZ installer")
+
+    def test_compile_command_uses_the_pins(self):
+        cmd = kit.compile_command("makensis", PINS, Path("c.nsi"), "o.exe", "0.1.0")
+        self.assertEqual(cmd, ["makensis", "-V2", "-DA=1", "-DB=2", "-DOUTFILE=o.exe", "-DVERSION=0.1.0", "-XUnicode true",
+                               "-XSetDateSave off", "c.nsi"])
+        with self.assertRaises(kit.KitError):
+            kit.compile_command("makensis", PINS, Path("c.nsi"), "o.exe", "__DATE__")
+
+    def test_build_writes_the_exe_and_its_sha256sums(self):
+        out = kit.make_kit(self.base / "kit-concentrator" / HEAD[:12], self.base, f"concentrator-v{__version__}",
+                           self.builder, self.git())
+        self.assertEqual(sorted(p.name for p in out.iterdir()), ["SHA256SUMS", "concentrator-installer.exe"])
+        digest = hashlib.sha256(b"MZ installer").hexdigest()
+        self.assertEqual((out / "SHA256SUMS").read_bytes(), f"{digest}  concentrator-installer.exe\n".encode())
+        kit.verify(out)
+        (out / "concentrator-installer.exe").write_bytes(b"MZ changed")
+        with self.assertRaises(kit.KitError):
+            kit.verify(out)
+
+    def test_refusals(self):
+        good = self.base / HEAD[:12]
+        cases = [(good, None, self.git(" M x")), (self.base / "000000000000", None, self.git()), (good, "v0.1.0", self.git()),
+                 (good, "concentrator-v9.9.9", self.git())]
+        for out, tag, git in cases:
+            with self.assertRaises(kit.KitError):
+                kit.make_kit(out, self.base, tag, self.builder, git)
+        good.mkdir()
+        (good / "x").write_text("", encoding="utf-8")
+        with self.assertRaises(kit.KitError):
+            kit.make_kit(good, self.base, None, self.builder, self.git())
+        with self.assertRaises(kit.KitError):
+            kit.verify(good)
+
+
+class TestPortArgument(unittest.TestCase):
+    def test_serve_port_is_checked(self):
+        self.assertEqual(cli.port_number("8765"), 8765)
+        for bad in ("80", "70000", "x"):
+            with self.assertRaises(argparse.ArgumentTypeError):
+                cli.port_number(bad)
+
+
+if __name__ == "__main__":
+    unittest.main()

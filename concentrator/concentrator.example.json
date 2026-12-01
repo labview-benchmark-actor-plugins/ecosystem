@@ -1,0 +1,13 @@
+{
+  "workstation_ssh_alias": "workstation",
+  "workstation_owui_url": "http://workstation.example:8080",
+  "workstation_owui_unit": "open-webui.service",
+  "workstation_ollama_port": 11434,
+  "thirdparty_owui_url": "https://chat.example",
+  "owui_origins": ["https://chat.example"],
+  "members": ["example-owner/ecosystem", "example-owner/ecosystem-control"],
+  "handoff": {"repo": "example-owner/ecosystem-control", "issue": 372, "comment_id": 0, "first_column": "Stream"},
+  "billing": {"user": "example-user", "included_credits": 300},
+  "requirement_sources": [{"repo": "example-owner/ecosystem", "path": "docs/installer-spec/syrs.md"}],
+  "serve_port": 8765
+}

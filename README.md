@@ -26,6 +26,14 @@ proposes claims, each with a URL and a verbatim quote; `verify/quote_check.py` c
 is on the page; a separate verifier model judges the claim against that paragraph. A claim is accepted only when both
 checks pass. Failed claims get exactly one feedback round, and the run reports its precision.
 
+## Ecosystem concentrator
+
+`concentrator/` gathers the ecosystem's status on the operator's laptop: member CI and releases, the handoff table,
+Copilot billing, workstation and laptop health, and requirement counts. It serves them on `127.0.0.1` as a page and as
+an Open WebUI user tool server, and writes the Start Menu entries, including a Windows Sandbox session to the
+workstation's Open WebUI. Its per-user installer, `concentrator-installer.exe`, is released under the tag series
+`concentrator-vX.Y.Z` (SyRS section 10). [`concentrator/README.md`](concentrator/README.md) has the details.
+
 ## Get the installer
 
 Each test kit is a GitHub release named `installer-test-<12 hex digits>`, where the digits are the
@@ -84,7 +92,8 @@ are skipped when `pwsh` is not on `PATH`. The 19 tests that run `makensis` are s
 CI (`.github/workflows/ci.yml`, check `unit tests`) runs the same command on a runner without `makensis`, so those 19
 are skipped there. It then runs `python3 -m installer.footprint check`, `python3 -m installer.schema check` and
 `python3 -m installer.build check`, installs `makensis` (Ubuntu package `nsis`) and compiles
-`installer/nsis/main.nsi` with warnings as errors, once as is and once with the test-only engine override.
+`installer/nsis/main.nsi` with warnings as errors, once as is and once with the test-only engine override, and then
+`concentrator/nsis/concentrator.nsi` with warnings as errors.
 
 ## How a kit is built
 

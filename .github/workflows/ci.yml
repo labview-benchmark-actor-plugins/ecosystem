@@ -57,3 +57,6 @@ jobs:
       - name: makensis -WX main.nsi with the test-only engine override
         working-directory: installer/nsis
         run: makensis -WX '-DENGINE_EXE=C:\fake\docker.exe' -DRUNNER_TEST_BUILD=1 main.nsi
+      - name: makensis -WX concentrator.nsi (the concentrator's per-user installer)
+        working-directory: concentrator/nsis
+        run: makensis -WX concentrator.nsi
