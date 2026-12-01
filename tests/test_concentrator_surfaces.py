@@ -6,8 +6,10 @@ import http.client
 import inspect
 import json
 import re
+import socket
 import tempfile
 import threading
+import time
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -20,6 +22,7 @@ PKG = ROOT / "concentrator"
 NSI = PKG / "nsis" / "concentrator.nsi"
 ORIGIN = "https://chat.example"
 DOC = {"schema": 1, "version": __version__, "date": "2026-12-01", "time": "15:04:05", "sections": {}}
+TOKEN = "0123456789abcdef0123456789abcdef"
 
 
 class Out:
@@ -42,7 +45,7 @@ class TestServer(unittest.TestCase):
             return DOC
 
         self.cache = server.StatusCache(collect)
-        self.srv = server.make_server(0, self.cache, [ORIGIN + "/"])
+        self.srv = server.make_server(0, self.cache, [ORIGIN + "/"], TOKEN)
         self.port = self.srv.server_address[1]
         self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
         self.thread.start()
@@ -113,6 +116,79 @@ class TestServer(unittest.TestCase):
             rc = server.serve(self.port, server.StatusCache(lambda: DOC), [], Out())
         self.assertEqual(rc, 2)
         self.assertIn(f"cannot listen on 127.0.0.1:{self.port}", err.text)
+
+    def test_only_the_token_stops_the_server(self):
+        _, headers, _ = self.request("OPTIONS", "/stop", {"Origin": ORIGIN, "Access-Control-Request-Method": "POST"})
+        self.assertNotIn("POST", headers["Access-Control-Allow-Methods"])
+        self.assertNotIn(server.STOP_HEADER.lower(), headers["Access-Control-Allow-Headers"].lower())
+        self.assertEqual(self.request("POST", "/stop")[0], 403)
+        self.assertEqual(self.request("POST", "/stop", {server.STOP_HEADER: "wrong"})[0], 403)
+        self.assertEqual(self.request("POST", "/status.json", {server.STOP_HEADER: TOKEN})[0], 403)
+        self.assertEqual(self.request("POST", "/stop", {server.STOP_HEADER: TOKEN, "Host": f"rebound.example:{self.port}"})[0], 403)
+        self.assertEqual(self.request("GET", "/status.json")[0], 200)
+        self.assertEqual(self.request("POST", "/stop", {server.STOP_HEADER: TOKEN})[0], 204)
+        self.thread.join(5)
+        self.assertFalse(self.thread.is_alive())
+
+
+class TestStop(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.state = self.dir / "status" / "server.json"
+
+    def test_stop_ends_the_server_this_configuration_started(self):
+        rcs = []
+        thread = threading.Thread(target=lambda: rcs.append(server.serve(0, server.StatusCache(lambda: DOC), [], Out(), self.state)),
+                                  daemon=True)
+        thread.start()
+        for _ in range(100):
+            if self.state.exists():
+                break
+            time.sleep(0.05)
+        port = json.loads(self.state.read_text(encoding="utf-8"))["port"]
+        rc, line = server.stop(self.state)
+        thread.join(5)
+        self.assertEqual((rc, line, rcs), (0, f"stopped the concentrator server on 127.0.0.1:{port}", [0]))
+        self.assertFalse(self.state.exists())
+        with self.assertRaises(OSError):
+            socket.create_connection(("127.0.0.1", port), timeout=1).close()
+
+    def test_no_server_a_stale_record_and_a_foreign_token(self):
+        self.assertEqual(server.stop(self.state), (0, "no concentrator server is running"))
+        self.state.parent.mkdir()
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            closed = s.getsockname()[1]
+        self.state.write_text(json.dumps({"port": closed, "token": TOKEN}), encoding="utf-8")
+        rc, line = server.stop(self.state)
+        self.assertEqual(rc, 0)
+        self.assertIn("removed the stale server.json", line)
+        self.assertFalse(self.state.exists())
+        self.state.write_text("{bad", encoding="utf-8")
+        self.assertEqual(server.stop(self.state)[0], 0)
+        self.assertFalse(self.state.exists())
+        srv = server.make_server(0, server.StatusCache(lambda: DOC), [], TOKEN)
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            self.state.write_text(json.dumps({"port": srv.server_address[1], "token": "other"}), encoding="utf-8")
+            rc, line = server.stop(self.state)
+            self.assertEqual((rc, thread.is_alive()), (1, True))
+            self.assertIn("refused to stop (HTTP 403)", line)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            thread.join(5)
+
+    def test_cli_stop_needs_no_valid_configuration(self):
+        cfg = self.dir / "concentrator.json"
+        cfg.write_text("{bad", encoding="utf-8")
+        out = Out()
+        with patch.dict("os.environ", {config.CONFIG_ENV: str(cfg)}):
+            self.assertEqual(cli.main(["stop"], out=out), 0)
+        self.assertEqual(out.text, "no concentrator server is running\n")
 
 
 class TestStatusCache(unittest.TestCase):
@@ -216,6 +292,15 @@ class TestShortcuts(unittest.TestCase):
         self.assertIn("python", Path(login["ECO_LNK_TARGET"]).name.lower())
         self.assertEqual(len(lines), 5)
 
+    def test_the_start_menu_names_are_the_agreed_ones(self):
+        self.assertEqual(shortcuts.START_MENU_ENTRIES, ("Workstation Open WebUI (Sandbox)", "Laptop Open WebUI", "Ecosystem Status"))
+        shortcuts.refresh(self.cfg, self.cfg_path, self.env, FakePs())
+        self.assertEqual({p.stem: p.suffix for p in self.menu.iterdir()},
+                         {"Workstation Open WebUI (Sandbox)": ".lnk", "Laptop Open WebUI": ".url", "Ecosystem Status": ".url"})
+        nsi = NSI.read_text(encoding="utf-8")
+        for name in (shortcuts.SANDBOX_NAME, shortcuts.LAPTOP_NAME, shortcuts.STATUS_NAME):
+            self.assertIn(f'Delete "$SMPROGRAMS\\Ecosystem\\{name}"', nsi)
+
     def test_entries_without_a_setting_are_removed(self):
         shortcuts.refresh(self.cfg, self.cfg_path, self.env, FakePs())
         self.cfg.update(thirdparty_owui_url="", workstation_owui_url="http://a.example/?x=1")
@@ -237,8 +322,9 @@ class TestShortcuts(unittest.TestCase):
         status.mkdir()
         (status / "status.json").write_text("{}", encoding="utf-8")
         (status / "status.html").write_text("", encoding="utf-8")
+        (status / "server.json").write_text("{}", encoding="utf-8")
         done = shortcuts.remove(self.cfg_path, self.env)
-        self.assertEqual(len([d for d in done if d.startswith("removed")]), 9)
+        self.assertEqual(len([d for d in done if d.startswith("removed")]), 10)
         self.assertFalse(self.menu.exists())
         self.assertEqual(list(self.startup.iterdir()), [])
         self.assertEqual([p.name for p in self.cfg_path.parent.iterdir()], ["concentrator.json"])
@@ -283,6 +369,13 @@ class TestNsis(unittest.TestCase):
         self.assertIn('DeleteRegKey HKCU "${UNINST_KEY}"', self.text)
         self.assertNotIn("concentrator.json", self.text)
         self.assertNotRegex(self.text, r'RMDir /r "\$LOCALAPPDATA\\Ecosystem')
+
+    def test_stops_the_server_before_its_files_change(self):
+        install, uninstall = self.text.split('Section "Install"')[1].split('Section "Uninstall"')
+        stop = 'ecosystem-status.cmd" stop"'
+        self.assertLess(install.index(stop), install.index('RMDir /r "$INSTDIR\\concentrator"'))
+        self.assertLess(uninstall.index(stop), uninstall.index("shortcuts --remove"))
+        self.assertIn('Delete "$LOCALAPPDATA\\Ecosystem\\status\\server.json"', uninstall)
 
     def test_the_launcher_sets_pythonpath_to_its_folder(self):
         cmd = (PKG / "nsis" / "ecosystem-status.cmd").read_text(encoding="utf-8")

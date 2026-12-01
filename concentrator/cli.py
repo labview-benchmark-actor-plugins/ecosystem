@@ -1,4 +1,4 @@
-"""python -m concentrator status [--json] [--html PATH] | serve [--port N] | shortcuts [--remove]"""
+"""python -m concentrator status [--json] [--html PATH] | serve [--port N] | stop | shortcuts [--remove]"""
 import argparse
 import json
 import os
@@ -44,7 +44,13 @@ def cmd_serve(args, cfg, note, path, out, collect_all):
     # The working folder of a process cannot be removed, so the server leaves the install folder an uninstall removes.
     folder.parent.mkdir(parents=True, exist_ok=True)
     os.chdir(folder.parent)
-    return server.serve(port, cache, cfg["owui_origins"], out)
+    return server.serve(port, cache, cfg["owui_origins"], out, config.server_state(path))
+
+
+def cmd_stop(path, out):
+    rc, line = server.stop(config.server_state(path))
+    _print(line + "\n", out if rc == 0 else sys.stderr)
+    return rc
 
 
 def cmd_shortcuts(args, cfg, note, path, out, ps):
@@ -85,6 +91,7 @@ def parser():
     s.add_argument("--html", metavar="PATH", help="also write the HTML page to PATH")
     v = sub.add_parser("serve", help="serve the page, /status.json and /openapi.json on 127.0.0.1")
     v.add_argument("--port", type=port_number, metavar="N", help="the port (default: serve_port)")
+    sub.add_parser("stop", help="stop the server this configuration started (the installer and uninstaller run it)")
     h = sub.add_parser("shortcuts", help="write or refresh the Start Menu and Startup entries")
     h.add_argument("--remove", action="store_true", help="remove the entries and the generated files; keep the configuration")
     return ap
@@ -99,6 +106,8 @@ def main(argv=None, out=None, collect_all=collectors.collect_all, ps=shortcuts.d
             pass
     args = parser().parse_args(argv)
     path = config.config_path()
+    if args.cmd == "stop":
+        return cmd_stop(path, out)
     try:
         cfg, note = config.load(path)
     except config.ConfigError as e:

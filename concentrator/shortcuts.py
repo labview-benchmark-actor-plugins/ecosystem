@@ -17,9 +17,14 @@ from concentrator import config
 START_MENU_ENV = "ECOSYSTEM_START_MENU_DIR"
 STARTUP_ENV = "ECOSYSTEM_STARTUP_DIR"
 FOLDER = "Ecosystem"
-STATUS_NAME = "Ecosystem Status.url"
-LAPTOP_NAME = "Laptop Open WebUI.url"
-SANDBOX_NAME = "Workstation Open WebUI (Sandbox).lnk"
+# The Start Menu entry names the operator sees (ecosystem-control#491); every file name below is built from them.
+SANDBOX_ENTRY = "Workstation Open WebUI (Sandbox)"  # opens the generated .wsb
+LAPTOP_ENTRY = "Laptop Open WebUI"  # a .url to thirdparty_owui_url
+STATUS_ENTRY = "Ecosystem Status"  # a .url to http://127.0.0.1:<serve_port>/, served by `concentrator serve`
+START_MENU_ENTRIES = (SANDBOX_ENTRY, LAPTOP_ENTRY, STATUS_ENTRY)
+SANDBOX_NAME = SANDBOX_ENTRY + ".lnk"
+LAPTOP_NAME = LAPTOP_ENTRY + ".url"
+STATUS_NAME = STATUS_ENTRY + ".url"
 STARTUP_NAME = "Ecosystem Concentrator.lnk"
 WSB_NAME = "workstation-owui.wsb"
 EDGE = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
@@ -126,10 +131,7 @@ def write_lnk(ps, env, path, target, args, workdir, desc):
 
 
 def _write(path, text):
-    path = Path(path)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_bytes(text.encode("utf-8"))
-    os.replace(tmp, path)
+    config.write_atomic(path, text.encode("utf-8"))
 
 
 def _remove(path, done):
@@ -158,7 +160,7 @@ def refresh(cfg, cfg_path, env=None, ps=default_ps):
         lines.append(f"wrote {laptop}")
     else:
         _remove(laptop, lines)
-        lines.append("skipped Laptop Open WebUI: thirdparty_owui_url is not a plain http(s) URL")
+        lines.append(f"skipped {LAPTOP_ENTRY}: thirdparty_owui_url is not a plain http(s) URL")
 
     wsb, sandbox = data / WSB_NAME, menu / SANDBOX_NAME
     if safe_url(cfg.get("workstation_owui_url")):
@@ -173,7 +175,7 @@ def refresh(cfg, cfg_path, env=None, ps=default_ps):
     else:
         _remove(wsb, lines)
         _remove(sandbox, lines)
-        lines.append("skipped Workstation Open WebUI (Sandbox): workstation_owui_url is not a plain http(s) URL")
+        lines.append(f"skipped {SANDBOX_ENTRY}: workstation_owui_url is not a plain http(s) URL")
 
     login = startup / STARTUP_NAME
     try:
@@ -195,7 +197,7 @@ def remove(cfg_path, env=None):
     status = config.status_dir(cfg_path)
     if status.is_dir():
         for path in sorted(status.iterdir()):
-            if path.is_file() and path.name.startswith("status."):
+            if path.is_file() and (path.name.startswith("status.") or path.name == config.SERVER_STATE_NAME):
                 _remove(path, done)
     for folder in (menu, status):
         try:

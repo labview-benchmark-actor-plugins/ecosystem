@@ -47,6 +47,11 @@ FunctionEnd
 
 Section "Install"
   SetOverwrite on
+  ; A server from an older version keeps running its old code; stop it before its files are replaced.
+  ${If} ${FileExists} "$INSTDIR\ecosystem-status.cmd"
+    nsExec::ExecToLog '"$SYSDIR\cmd.exe" /c ""$INSTDIR\ecosystem-status.cmd" stop"'
+    Pop $0
+  ${EndIf}
   RMDir /r "$INSTDIR\concentrator"
   Delete "$INSTDIR\ecosystem-status.cmd"
   SetOutPath "$INSTDIR\concentrator"
@@ -85,6 +90,9 @@ Section "Install"
 SectionEnd
 
 Section "Uninstall"
+  ; Stop the server this installation started, so nothing serves or rewrites the status once the files are gone.
+  nsExec::ExecToLog '"$SYSDIR\cmd.exe" /c ""$INSTDIR\ecosystem-status.cmd" stop"'
+  Pop $0
   nsExec::ExecToLog '"$SYSDIR\cmd.exe" /c ""$INSTDIR\ecosystem-status.cmd" shortcuts --remove"'
   Pop $0
   ; Without Python the entries are removed from their default places; the configuration file stays in every case.
@@ -97,6 +105,7 @@ Section "Uninstall"
     Delete "$LOCALAPPDATA\Ecosystem\workstation-owui.wsb"
     Delete "$LOCALAPPDATA\Ecosystem\status\status.json"
     Delete "$LOCALAPPDATA\Ecosystem\status\status.html"
+    Delete "$LOCALAPPDATA\Ecosystem\status\server.json"
     RMDir "$LOCALAPPDATA\Ecosystem\status"
   ${EndIf}
   RMDir /r "$INSTDIR\concentrator"

@@ -2,18 +2,28 @@
 
 Open WebUI calls a *user* tool server from the browser, so the answers carry CORS headers for the configured origins only. The Host header
 must name the loopback, so a page that rebinds its own name to 127.0.0.1 cannot read the status.
+
+`stop` ends the server this configuration started: `serve` records its port and a random token in the state file, which only the
+user can read, and only a POST to /stop carrying that token shuts it down. No other process is ever signalled.
 """
+import hmac
+import http.client
 import json
+import secrets
 import socket
 import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
-from concentrator import __version__, render
+from concentrator import __version__, config, render
 
 HOST = "127.0.0.1"
 MAX_AGE = 60
+STOP_PATH = "/stop"
+STOP_HEADER = "X-Concentrator-Stop"
+STOP_WAIT = 10.0
 
 
 def openapi(port):
@@ -56,7 +66,7 @@ class StatusCache:
             return self._doc
 
 
-def make_handler(cache, origins):
+def make_handler(cache, origins, token=None):
     allowed = frozenset(o.rstrip("/") for o in origins)
 
     class Handler(BaseHTTPRequestHandler):
@@ -126,6 +136,16 @@ def make_handler(cache, origins):
 
         do_HEAD = do_GET
 
+        def do_POST(self):
+            if not self._host_ok():
+                return
+            given = self.headers.get(STOP_HEADER, "").encode("utf-8", "replace")
+            if self.path != STOP_PATH or not token or not hmac.compare_digest(given, token.encode("ascii")):
+                self._send(403, "forbidden\n", "text/plain; charset=utf-8")
+                return
+            self._send(204, b"", "text/plain; charset=utf-8")
+            threading.Thread(target=self.server.shutdown, name="stop", daemon=True).start()
+
     return Handler
 
 
@@ -140,18 +160,49 @@ class LoopbackServer(ThreadingHTTPServer):
         super().server_bind()
 
 
-def make_server(port, cache, origins):
+def make_server(port, cache, origins, token=None):
     """The address is fixed to the loopback; there is no host parameter on purpose."""
-    return LoopbackServer((HOST, port), make_handler(cache, origins))
+    return LoopbackServer((HOST, port), make_handler(cache, origins, token))
 
 
-def serve(port, cache, origins, out=None):
+def _read_state(path):
+    state = json.loads(Path(path).read_text(encoding="utf-8"))
+    return int(state["port"]), str(state["token"])
+
+
+def _drop(path):
     try:
-        server = make_server(port, cache, origins)
+        Path(path).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _forget(path, token):
+    """Removes the state file if it is still this server's."""
+    try:
+        if _read_state(path)[1] == token:
+            Path(path).unlink()
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+
+
+def serve(port, cache, origins, out=None, state_file=None):
+    token = secrets.token_hex(16)
+    try:
+        server = make_server(port, cache, origins, token)
     except OSError as e:
         print(f"ServeError: cannot listen on {HOST}:{port} ({e.strerror or e}); is the concentrator already serving?",
               file=sys.stderr)
         return 2
+    if state_file is not None:
+        try:
+            Path(state_file).parent.mkdir(parents=True, exist_ok=True)
+            state = {"port": server.server_address[1], "token": token}
+            config.write_atomic(state_file, json.dumps(state).encode("utf-8"))
+        except OSError as e:
+            server.server_close()
+            print(f"ServeError: cannot record the server in {state_file} ({e.strerror or e})", file=sys.stderr)
+            return 2
     threading.Thread(target=cache.get, name="first-collection", daemon=True).start()
     out = out if out is not None else sys.stdout
     if out is not None:
@@ -165,4 +216,35 @@ def serve(port, cache, origins, out=None):
         pass
     finally:
         server.server_close()
+        if state_file is not None:
+            _forget(state_file, token)
     return 0
+
+
+def stop(state_file, wait=STOP_WAIT):
+    """Stops the server recorded in `state_file` and waits until it is gone. Returns (exit code, one line)."""
+    path = Path(state_file)
+    try:
+        port, token = _read_state(path)
+    except FileNotFoundError:
+        return 0, "no concentrator server is running"
+    except (OSError, ValueError, KeyError, TypeError):
+        _drop(path)
+        return 0, f"removed the unreadable {path.name}; no server is recorded"
+    conn = http.client.HTTPConnection(HOST, port, timeout=5)
+    try:
+        conn.request("POST", STOP_PATH, headers={STOP_HEADER: token})
+        code = conn.getresponse().status
+    except OSError:
+        _drop(path)
+        return 0, f"no server answered on {HOST}:{port}; removed the stale {path.name}"
+    finally:
+        conn.close()
+    if code != 204:
+        return 1, f"the server on {HOST}:{port} refused to stop (HTTP {code})"
+    end = time.monotonic() + wait
+    while path.exists() and time.monotonic() < end:
+        time.sleep(0.1)
+    if path.exists():
+        return 1, f"the server on {HOST}:{port} did not stop within {wait:g} s"
+    return 0, f"stopped the concentrator server on {HOST}:{port}"

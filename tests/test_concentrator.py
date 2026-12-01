@@ -2,8 +2,10 @@
 no gh, ssh, docker, network or stub executable is ever started."""
 import base64
 import json
+import os
 import re
 import tempfile
+import threading
 import time
 import unittest
 from datetime import datetime
@@ -89,10 +91,29 @@ class TestConfig(unittest.TestCase):
                 with self.assertRaises(config.ConfigError):
                     config.load(p)
 
-    def test_paths_follow_localappdata_and_the_override(self):
-        self.assertEqual(config.config_path({"LOCALAPPDATA": "/la"}), Path("/la") / "Ecosystem" / "concentrator.json")
-        self.assertEqual(config.config_path({"LOCALAPPDATA": "/la", config.CONFIG_ENV: "/t/c.json"}), Path("/t/c.json"))
+    def test_paths_are_absolute_and_follow_localappdata_and_the_override(self):
+        self.assertEqual(config.config_path({"LOCALAPPDATA": "/la"}), Path(os.path.abspath("/la/Ecosystem/concentrator.json")))
+        self.assertEqual(config.config_path({"LOCALAPPDATA": "/la", config.CONFIG_ENV: "/t/c.json"}), Path(os.path.abspath("/t/c.json")))
+        self.assertEqual(config.config_path({config.CONFIG_ENV: os.path.join("custom", "c.json")}), Path.cwd() / "custom" / "c.json")
         self.assertEqual(config.status_dir(Path("/la/Ecosystem/concentrator.json")), Path("/la/Ecosystem/status"))
+        self.assertEqual(config.server_state(Path("/la/Ecosystem/concentrator.json")), Path("/la/Ecosystem/status/server.json"))
+
+    def test_concurrent_writers_never_share_a_staging_file(self):
+        real, inner = os.replace, []
+
+        def replace(src, dst):
+            if not inner:
+                inner.append(dst)
+                collectors.write_files({"n": "inner"}, "inner", folder)
+            real(src, dst)
+
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            with patch.object(config.os, "replace", replace):
+                collectors.write_files({"n": "outer"}, "outer", folder)
+            self.assertEqual(sorted(p.name for p in folder.iterdir()), ["status.html", "status.json"])
+            self.assertEqual(json.loads((folder / "status.json").read_text(encoding="utf-8")), {"n": "outer"})
+            self.assertEqual((folder / "status.html").read_text(encoding="utf-8"), "outer")
 
     def test_example_config_has_every_key_and_no_real_host(self):
         text = EXAMPLE.read_text(encoding="utf-8")
@@ -333,7 +354,42 @@ class TestCollectAll(unittest.TestCase):
         self.assertIn("RuntimeError: collector bug", s["handoff"]["reason"])
         self.assertIn("timed out after 0.3 s", s["laptop"]["reason"])
         self.assertTrue(all(v["state"] in ("ok", "unknown") for v in s.values()))
+        # The hung worker is a daemon thread, so `status` can exit without waiting for it.
+        hung = [t for t in threading.enumerate() if t.name == "collector-laptop"]
+        self.assertTrue(hung and all(t.daemon for t in hung))
         time.sleep(0.4)
+
+    def test_a_result_after_its_own_deadline_is_a_timeout(self):
+        def slow(seconds):
+            def collect(*args):
+                time.sleep(seconds)
+                return {"state": "ok"}
+            return collect
+
+        limits = {**dict.fromkeys(collectors.COLLECTORS, 2.0), "handoff": 0.05}
+        with patch.object(collectors, "collect_members", slow(0.3)), patch.object(collectors, "collect_handoff", slow(0.15)):
+            doc = collectors.collect_all(cfg(), run=FakeRun(("docker", (1, "", "Is Docker Desktop running?"))), http=FakeHttp({}),
+                                         now=NOW, env={}, exists=lambda p: False, timeouts=limits)
+        self.assertEqual(doc["sections"]["members"]["state"], "ok")
+        self.assertEqual(doc["sections"]["handoff"], {"state": "unknown", "reason": "timed out after 0.05 s"})
+
+    def test_an_overdue_collector_stops_calling_out(self):
+        timeouts = []
+
+        def run(argv, timeout):
+            timeouts.append(timeout)
+            time.sleep(0.1)
+            raise collectors.ToolError("down")
+
+        doc = collectors.collect_all(cfg(members=[f"o/r{i}" for i in range(30)]), run=run, http=FakeHttp({}), now=NOW, env={},
+                                     exists=lambda p: False, timeouts=dict.fromkeys(collectors.COLLECTORS, 0.25))
+        self.assertIn("timed out after 0.25 s", doc["sections"]["members"]["reason"])
+        for t in threading.enumerate():
+            if t.name.startswith("collector-"):
+                t.join(1)
+        self.assertFalse([t.name for t in threading.enumerate() if t.name.startswith("collector-")])
+        self.assertTrue(all(0 < t <= 0.25 for t in timeouts), timeouts)
+        self.assertLess(len(timeouts), 10)
 
     def test_times_are_local_hh_mm_ss_without_z_or_utc(self):
         doc = collectors.collect_all(cfg(), run=FakeRun(("docker", (1, "", "Is Docker Desktop running?"))), http=FakeHttp({}),

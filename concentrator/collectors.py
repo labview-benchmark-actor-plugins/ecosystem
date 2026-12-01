@@ -11,16 +11,15 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
-from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import datetime
 from pathlib import Path
 
-from concentrator import __version__
+from concentrator import __version__, config
 
 GH_TIMEOUT = 20
 SSH_TIMEOUT = 25
@@ -413,38 +412,61 @@ def collect_requirements(cfg, run):
 COLLECTORS = ("members", "handoff", "billing", "workstation", "laptop", "requirements")
 
 
+def bounded(call, deadline):
+    """Wraps run or http_get so no call outlives the collector's deadline: an overdue collector ends instead of lingering."""
+    def wrapper(target, timeout, *args, **kwargs):
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise ToolError("the collector's time limit was reached")
+        return call(target, min(timeout, left), *args, **kwargs)
+    return wrapper
+
+
 def collect_all(cfg, run=default_run, http=default_http_get, now=None, env=None, exists=os.path.exists, timeouts=None):
-    """Runs every collector in parallel; each one is bounded by its own timeout and contained by its own try."""
+    """Runs every collector in parallel; each one is bounded by its own timeout and contained by its own try.
+
+    The workers are daemon threads, so `status` exits once every section has an answer or has timed out.
+    """
     now = now or datetime.now().astimezone()
     timeouts = timeouts or COLLECTOR_TIMEOUT
-    jobs = {
-        "members": lambda: collect_members(cfg, run),
-        "handoff": lambda: collect_handoff(cfg, run),
-        "billing": lambda: collect_billing(cfg, run, now),
-        "workstation": lambda: collect_workstation(cfg, run, http),
-        "laptop": lambda: collect_laptop(cfg, run, http, env, exists),
-        "requirements": lambda: collect_requirements(cfg, run),
-    }
+    start = time.monotonic()
 
-    def timed(job):
-        start = time.monotonic()
+    def r(name):
+        return bounded(run, start + timeouts[name])
+
+    def h(name):
+        return bounded(http, start + timeouts[name])
+
+    jobs = {
+        "members": lambda: collect_members(cfg, r("members")),
+        "handoff": lambda: collect_handoff(cfg, r("handoff")),
+        "billing": lambda: collect_billing(cfg, r("billing"), now),
+        "workstation": lambda: collect_workstation(cfg, r("workstation"), h("workstation")),
+        "laptop": lambda: collect_laptop(cfg, r("laptop"), h("laptop"), env, exists),
+        "requirements": lambda: collect_requirements(cfg, r("requirements")),
+    }
+    finished = {}
+
+    def timed(name, job):
         try:
             result = job()
         except Exception as e:  # a collector bug must not stop the others
             result = unknown(f"{type(e).__name__}: {e}")
-        result["took_ms"] = int((time.monotonic() - start) * 1000)
-        return result
+        done = time.monotonic()
+        result["took_ms"] = int((done - start) * 1000)
+        finished[name] = (result, done)
 
-    pool = ThreadPoolExecutor(max_workers=len(jobs), thread_name_prefix="collector")
-    futures = {name: pool.submit(timed, job) for name, job in jobs.items()}
+    threads = {name: threading.Thread(target=timed, args=(name, jobs[name]), name=f"collector-{name}", daemon=True)
+               for name in COLLECTORS}
+    for thread in threads.values():
+        thread.start()
     sections = {}
-    deadline = time.monotonic()
     for name in COLLECTORS:
-        try:
-            sections[name] = futures[name].result(timeout=max(0.0, deadline + timeouts[name] - time.monotonic()))
-        except FutureTimeout:
-            sections[name] = unknown(f"timed out after {timeouts[name]} s")
-    pool.shutdown(wait=False, cancel_futures=True)
+        deadline = start + timeouts[name]
+        threads[name].join(max(0.0, deadline - time.monotonic()))
+        result, done = finished.get(name, (None, None))
+        # Each section is judged against its own deadline, whatever order the answers arrive in.
+        sections[name] = result if result is not None and done <= deadline else unknown(f"timed out after {timeouts[name]} s")
     return {"schema": 1, "version": __version__, "date": now.strftime("%Y-%m-%d"), "time": now.strftime("%H:%M:%S"),
             "sections": sections}
 
@@ -453,7 +475,5 @@ def write_files(doc, html_text, folder):
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     for name, data in (("status.json", json.dumps(doc, indent=2, ensure_ascii=False) + "\n"), ("status.html", html_text)):
-        tmp = folder / (name + ".tmp")
-        tmp.write_text(data, encoding="utf-8", newline="\n")
-        os.replace(tmp, folder / name)
+        config.write_atomic(folder / name, data.encode("utf-8"))
     return folder

@@ -9,6 +9,7 @@ installed.
 |---|---|
 | `ecosystem-status.cmd status [--json] [--html PATH]` | Collects the status, prints a short summary (or the JSON), writes `status.json` and `status.html` |
 | `ecosystem-status.cmd serve [--port N]` | Serves `/` (the page, reloads every 60 s), `/status.json` and `/openapi.json` on `127.0.0.1`; recollects at most once per 60 s |
+| `ecosystem-status.cmd stop` | Stops the server this configuration started (recorded with a random stop token in `status\server.json`); no other process is touched |
 | `ecosystem-status.cmd shortcuts [--remove]` | Writes (or removes) the Start Menu and Startup entries from the configuration |
 
 From a checkout, `python -m concentrator <command>` does the same.
@@ -21,11 +22,10 @@ The installer is per user: it never asks for administrator rights and writes onl
 2. Run `concentrator-installer.exe`. It installs into `%LOCALAPPDATA%\Programs\EcosystemConcentrator`, registers the uninstaller under
    *Installed apps*, runs `shortcuts` and starts the server. A silent install is `concentrator-installer.exe /S`; `/D=<folder>` (last
    argument, no quotes) picks another folder.
-3. To update, run a newer installer over the old one: it replaces every file and rewrites the entries, which is how the laptop Open WebUI
-   entry point follows the configuration. A server that is already running keeps the old code until the next logon, or until you end
-   its `pythonw.exe` process and run the Startup entry again.
-4. To uninstall, use *Installed apps* or `uninstall.exe /S` in the install folder. It removes the program, the entries, the generated
-   `.wsb` and the status files. Your `concentrator.json` stays.
+3. To update, run a newer installer over the old one: it stops the running server, replaces every file, rewrites the entries (which is
+   how the laptop Open WebUI entry point follows the configuration) and starts the server again.
+4. To uninstall, use *Installed apps* or `uninstall.exe /S` in the install folder. It stops the server, then removes the program, the
+   entries, the generated `.wsb` and the status files. Your `concentrator.json` stays.
 
 The Start Menu folder *Ecosystem* gets:
 

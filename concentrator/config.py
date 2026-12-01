@@ -2,10 +2,12 @@
 import copy
 import json
 import os
+import tempfile
 from pathlib import Path
 
 CONFIG_ENV = "ECOSYSTEM_CONCENTRATOR_CONFIG"
 CONFIG_NAME = "concentrator.json"
+SERVER_STATE_NAME = "server.json"
 DEFAULT_PORT = 8765
 
 DEFAULTS = {
@@ -34,14 +36,36 @@ def data_dir(env=None):
 
 
 def config_path(env=None):
+    """Absolute, because `serve` changes its working folder and the .wsb shortcut must not depend on one."""
     env = os.environ if env is None else env
     override = env.get(CONFIG_ENV)
-    return Path(override) if override else data_dir(env) / CONFIG_NAME
+    return Path(os.path.abspath(override if override else data_dir(env) / CONFIG_NAME))
 
 
 def status_dir(path):
     """Generated files live beside the configuration file, so a test configuration keeps them out of the real folder."""
     return Path(path).parent / "status"
+
+
+def server_state(path):
+    """Where `serve` records its port and stop token, so `stop` ends exactly the server this configuration started."""
+    return status_dir(path) / SERVER_STATE_NAME
+
+
+def write_atomic(path, data):
+    """Replaces `path` through a staging file of this call's own, so concurrent writers never share a temporary name."""
+    path = Path(path)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def load(path):
