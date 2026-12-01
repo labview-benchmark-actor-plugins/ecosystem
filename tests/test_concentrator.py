@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
-from concentrator import cli, collectors, config, render
+from concentrator import cli, collectors, config, masking, render
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "concentrator" / "concentrator.example.json"
@@ -630,8 +630,8 @@ def full_doc(up=True):
 
 
 class TestPublicView(unittest.TestCase):
-    def outputs(self, doc):
-        shown = render.public(doc)
+    def outputs(self, doc, mask=None):
+        shown = render.public(doc, mask)
         return shown, (json.dumps(shown), render.page(shown), render.text(shown))
 
     def test_public_output_holds_no_address_figure_next_step_or_private_name(self):
@@ -648,7 +648,8 @@ class TestPublicView(unittest.TestCase):
                     self.assertNotIn(word.lower(), out.lower(), (up, word))
 
     def test_public_keeps_names_up_down_versions_and_the_two_handoff_columns(self):
-        shown, (data, page, text) = self.outputs(full_doc(True))
+        everything_public = masking.RepoMask(visibility=masking.Visibility(FakeRun(("--jq .visibility", (0, "public\n", "")))))
+        shown, (data, page, text) = self.outputs(full_doc(True), everything_public)
         self.assertIn("Open WebUI 0.13.4: up, PostgreSQL: up, Ollama 0.12.3: up", text)
         self.assertIn("Windows Sandbox: up, Docker Desktop: up, Ollama 0.12.3: up, Python ", text)
         self.assertIn("<td>Open WebUI</td><td>0.13.4</td><td class=\"ok\">up</td>", page)
@@ -657,6 +658,8 @@ class TestPublicView(unittest.TestCase):
         self.assertEqual(shown["sections"]["handoff"]["rows"][1]["status"], "waiting on [address] (comment [id])")
         self.assertEqual(shown["sections"]["billing"], {"state": "over"})
         self.assertEqual(shown["sections"]["members"], sample_doc()["sections"]["members"])
+        self.assertEqual(shown["sections"]["handoff"]["repo"], "o/c")
+        self.assertIn("<h2>Handoff (o/c)</h2>", page)
         self.assertIn("Public view", page)
 
     def test_a_failed_check_is_unknown_or_down_without_its_reason(self):
@@ -690,6 +693,156 @@ class TestPublicView(unittest.TestCase):
         self.assertNotIn("Public view", page + text)
 
 
+ALIASES = {"acme/secret-one": {"name": "PROJECT_0", "abstract": "A benchmark example for the audience"},
+           "acme/secret-control": {"name": "PROJECT_3", "abstract": "Coordination example"}}
+PRIVATE_WORDS = ("secret-one", "secret-two", "hidden-ops", "secret-control", "github.com/acme", "#372", "#14", "#20", "4756775101",
+                 "v2.0")
+MASK_CFG = {"members": ["acme/open-site", "acme/secret-one", "acme/secret-two", "acme/hidden-ops"],
+            "handoff": {"repo": "acme/secret-control", "issue": 372, "comment_id": 0, "first_column": "Stream"},
+            "requirement_sources": [{"repo": "acme/secret-one", "path": "docs/req.md"}, {"repo": "acme/open-site", "path": "docs/syrs.md"}],
+            "public_aliases": ALIASES}
+HANDOFF_MASK = """| Stream | State |
+|---|---|
+| secret-one | merged acme/secret-two#14, see https://github.com/acme/secret-control/issues/372 |
+| open-site | released; waiting on secret-control#372 and hidden-ops. |
+| secret-two | secret-two PR #20 merged; Secret-Two.Data moved to acme/secret-two (comment 4756775101), see issue 12 |
+"""
+
+
+def visibility_run():
+    """open-site is public, secret-two private, hidden-ops answers with an error; the aliased ones are never asked."""
+    return FakeRun(("repos/acme/open-site --jq", (0, "public\n", "")), ("repos/acme/secret-two --jq", (0, "private\n", "")),
+                   ("repos/acme/hidden-ops --jq", gh_fail()), ("--jq .visibility", collectors.ToolError("gh timed out")))
+
+
+def masked_doc():
+    c = cfg(**MASK_CFG)
+    doc = sample_doc()
+    member = lambda repo, **kw: {"repo": repo, "state": "ok", "ci": "success", "release": "v1", "open_prs": 1, "open_issues": 2, **kw}
+    doc["sections"]["members"] = {"state": "ok", "rows": [
+        member("acme/open-site"), member("acme/secret-one", release="secret-one-v2.0", ci_workflow="secret-one ci"),
+        {"repo": "acme/secret-two", "state": "unknown",
+         "reason": "gh api repos/acme/secret-two/actions/runs: HTTP 404 (https://api.github.com/repos/acme/secret-two)"},
+        member("acme/hidden-ops")]}
+    doc["sections"]["handoff"] = collectors.collect_handoff(c, FakeRun(("issues/372", ok({"body": HANDOFF_MASK}))))
+    doc["sections"]["requirements"] = {"state": "ok", "rows": [
+        {"repo": "acme/secret-one", "path": "docs/req.md", "state": "ok", "columns": ["Verification"],
+         "counts": {"Verified": 3, "Planned": 1}, "total": 4},
+        {"repo": "acme/open-site", "path": "docs/syrs.md", "state": "ok", "columns": ["Status"], "counts": {"specified": 9}, "total": 9}]}
+    return c, doc
+
+
+class TestPublicAliases(unittest.TestCase):
+    """ecosystem-control#501: the public view names a private repository only by its alias or PRIVATE_n."""
+
+    def shown(self, run=None):
+        c, doc = masked_doc()
+        shown = render.public(doc, masking.RepoMask(c, masking.Visibility(run or visibility_run())))
+        return doc, shown, (json.dumps(shown), render.page(shown), render.text(shown))
+
+    def test_no_private_name_or_link_in_any_public_output(self):
+        _, shown, outs = self.shown()
+        for out in outs:
+            for word in PRIVATE_WORDS:
+                self.assertNotIn(word, out, word)
+            self.assertNotIn("<a ", out)
+
+    def test_aliases_and_abstracts_appear_and_counts_stay(self):
+        _, shown, (data, page, text) = self.shown()
+        members, reqs, handoff = (shown["sections"][k] for k in ("members", "requirements", "handoff"))
+        self.assertEqual(members["rows"][1]["repo"], "PROJECT_0")
+        self.assertEqual(members["rows"][1]["abstract"], ALIASES["acme/secret-one"]["abstract"])
+        self.assertEqual((members["rows"][1]["release"], members["rows"][1]["ci_workflow"]), ("yes", "PROJECT_0 ci"))
+        self.assertEqual([r.get("release") for r in members["rows"]], ["v1", "yes", None, "yes"])
+        self.assertEqual((reqs["rows"][0]["repo"], reqs["rows"][0]["counts"]), ("PROJECT_0", {"Verified": 3, "Planned": 1}))
+        self.assertEqual((handoff["repo"], handoff["abstract"]), ("PROJECT_3", "Coordination example"))
+        self.assertEqual([r["item"] for r in handoff["rows"]], ["PROJECT_0", "open-site", "PRIVATE_1"])
+        self.assertEqual(handoff["rows"][0]["status"], "merged PRIVATE_1, see [link]")
+        self.assertEqual(handoff["rows"][1]["status"], "released; waiting on PROJECT_3 and PRIVATE_2.")
+        self.assertEqual(handoff["rows"][2]["status"],
+                         "PRIVATE_1 PR [number] merged; PRIVATE_1.Data moved to PRIVATE_1 (comment [id]), see issue [number]")
+        self.assertIn("<h2>Handoff (PROJECT_3)</h2>", page)
+        self.assertNotIn("Handoff (#", page)
+        self.assertIn('<span title="A benchmark example for the audience">PROJECT_0</span><br><small class="abstract">', page)
+        self.assertIn("PROJECT_0 (A benchmark example for the audience) docs/req.md: 3 Verified, 1 Planned", text)
+        self.assertIn("3 rows from PROJECT_3 (Coordination example)", text)
+
+    def test_a_hidden_handoff_still_has_no_issue_number_in_its_heading(self):
+        c, doc = masked_doc()
+        doc["sections"]["handoff"] = {"state": "unknown", "reason": "gh api repos/acme/secret-control/issues/372: HTTP 502"}
+        shown = render.public(doc, masking.RepoMask(c, masking.Visibility(visibility_run())))
+        page = render.page(shown)
+        self.assertIn("<h2>Handoff (PROJECT_3)</h2>", page)
+        self.assertNotIn("372", page + json.dumps(shown))
+        self.assertIn("<h2>Handoff (#372)</h2>", render.page(doc))
+
+    def test_an_unlisted_private_or_unknown_repository_is_private_n_and_a_public_one_stays_named(self):
+        _, shown, _ = self.shown()
+        rows = shown["sections"]["members"]["rows"]
+        self.assertEqual([r["repo"] for r in rows], ["acme/open-site", "PROJECT_0", "PRIVATE_1", "PRIVATE_2"])
+        self.assertEqual(rows[2]["reason"], "gh api repos/PRIVATE_1/actions/runs: HTTP 404 ([link])")
+        self.assertNotIn("abstract", rows[2])
+        self.assertEqual(shown["sections"]["requirements"]["rows"][1]["repo"], "acme/open-site")
+        # Every lookup failing, or no lookup at all, leaves only the aliases: nothing is named.
+        for mask in (masking.RepoMask(masked_doc()[0], masking.Visibility(FakeRun(("--jq", collectors.ToolError("offline")))),),
+                     masking.RepoMask(masked_doc()[0]), None):
+            rows = render.public(masked_doc()[1], mask[0] if isinstance(mask, tuple) else mask)["sections"]["members"]["rows"]
+            self.assertNotIn("acme/open-site", [r["repo"] for r in rows])
+            self.assertTrue(rows[0]["repo"].startswith("PRIVATE_"), rows[0])
+
+    def test_the_visibility_answers_are_cached(self):
+        run, clock = visibility_run(), [0.0]
+        vis = masking.Visibility(run, clock=lambda: clock[0])
+        repos = ["acme/open-site", "acme/secret-two", "acme/hidden-ops", "acme/other"]
+        self.assertEqual(vis.public(repos), {"acme/open-site"})
+        self.assertEqual(vis.public(repos), {"acme/open-site"})
+        self.assertEqual(len(run.calls), 4)
+        self.assertEqual(run.calls[0][0][:2], ["gh", "api"])
+        clock[0] = masking.ERROR_TTL + 1
+        vis.public(repos)
+        self.assertEqual(len(run.calls), 6, "only the failed lookups are asked again")
+
+    def test_the_full_view_is_unchanged(self):
+        c, doc = masked_doc()
+        before = json.dumps(doc)
+        mask = masking.RepoMask(c, masking.Visibility(visibility_run()))
+        self.assertIs(render.for_display(doc, "full", mask), doc)
+        render.public(doc, mask)
+        self.assertEqual(json.dumps(doc), before)
+        page = render.page(doc)
+        self.assertIn("acme/secret-two", page)
+        self.assertIn("From acme/secret-control#372.", page)
+        self.assertNotIn("PROJECT_0", page + render.text(doc))
+
+    def test_the_cli_and_both_files_hold_no_private_name(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "concentrator.json"
+            path.write_text(json.dumps({**MASK_CFG, "display": "public"}), encoding="utf-8")
+            with patch.dict("os.environ", {config.CONFIG_ENV: str(path)}):
+                outs = []
+                for argv in (["status", "--json"], ["status"]):
+                    out = Out()
+                    self.assertEqual(cli.main(argv, out=out, collect_all=lambda c: masked_doc()[1],
+                                              visibility=masking.Visibility(visibility_run())), 0)
+                    outs.append(out.text)
+                outs += [(Path(d) / "status" / n).read_text(encoding="utf-8") for n in ("status.json", "status.html")]
+        for out in outs:
+            for word in PRIVATE_WORDS:
+                self.assertNotIn(word, out, word)
+        self.assertIn("PROJECT_0", outs[0])
+        self.assertIn("acme/open-site", outs[3])
+
+    def test_public_aliases_must_have_the_documented_shape(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "concentrator.json"
+            for bad in ([], {"not-a-repo": {"name": "P"}}, {"a/b": {"name": " "}}, {"a/b": "P"}, {"a/b": {"name": "P", "abstract": 1}}):
+                path.write_text(json.dumps({"public_aliases": bad}), encoding="utf-8")
+                with self.assertRaises(config.ConfigError, msg=bad):
+                    config.load(path)
+            path.write_text(json.dumps({"public_aliases": {"a/b": {"name": "P"}}}), encoding="utf-8")
+            self.assertEqual(config.load(path)[0]["public_aliases"], {"a/b": {"name": "P"}})
+
+
 class TestCli(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -714,7 +867,8 @@ class TestCli(unittest.TestCase):
     def test_a_public_display_reaches_the_output_and_both_files(self):
         self.cfg.write_text(json.dumps({"serve_port": 8799, "display": "public"}), encoding="utf-8")
         out = Out()
-        self.assertEqual(cli.main(["status", "--json"], out=out, collect_all=lambda c: full_doc(True)), 0)
+        self.assertEqual(cli.main(["status", "--json"], out=out, collect_all=lambda c: full_doc(True),
+                                  visibility=masking.Visibility(FakeRun(("--jq .visibility", (0, "public\n", ""))))), 0)
         written = (self.dir / "status" / "status.json").read_text(encoding="utf-8")
         page = (self.dir / "status" / "status.html").read_text(encoding="utf-8")
         self.assertEqual(json.loads(out.text), json.loads(written))

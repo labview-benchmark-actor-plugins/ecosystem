@@ -1,10 +1,13 @@
 """Renders a status document as a short text summary and as the HTML page (it reloads itself every 60 s).
 
-`public(doc)` is the public view of a document, for an audience: billing keeps only its level, the handoff only its two columns
-without the source, the workstation and the laptop only names, up/down and versions. The collectors are not involved.
+`public(doc, mask)` is the public view of a document, for an audience: billing keeps only its level, the handoff only its two columns
+and its repository's label, the workstation and the laptop only names, up/down and versions; every private repository shows as its
+alias or PRIVATE_n (see masking.py). The collectors are not involved.
 """
 import html
 import re
+
+from concentrator import masking
 
 TITLES = {"members": "Members", "handoff": "Handoff (#372)", "billing": "Copilot billing", "workstation": "Workstation",
           "laptop": "Laptop", "requirements": "Requirements"}
@@ -105,8 +108,26 @@ def _public_laptop(s):
 PUBLIC = {"billing": _public_billing, "handoff": _public_handoff, "workstation": _public_workstation, "laptop": _public_laptop}
 
 
-def public(doc):
-    """A new document for an audience; `doc` is left as it is. A section this view does not know is hidden."""
+def _label_rows(section, masker):
+    """A masked repository keeps its counts and states; its release shows only as `yes` or `none`."""
+    rows = []
+    for row in section.get("rows") or []:
+        if isinstance(row, dict) and "repo" in row:
+            name, abstract = masker.label(row["repo"])
+            masked = masker.masked(row["repo"])
+            row = {**row, "repo": name, **({"abstract": abstract} if abstract else {})}
+            if masked and "release" in row:
+                row["release"] = row["release"] if row["release"] in ("none", "unknown") else "yes"
+                row.pop("prerelease", None)
+        rows.append(row)
+    return {**section, "rows": rows}
+
+
+def public(doc, mask=None):
+    """A new document for an audience; `doc` is left as it is. A section this view does not know is hidden.
+
+    `mask` is a masking.RepoMask; without one, every repository is private."""
+    masker = (mask or masking.RepoMask()).masker(doc)
     out = {k: v for k, v in doc.items() if k not in ("sections", "note")}
     out["view"] = "public"
     sections = {}
@@ -114,17 +135,27 @@ def public(doc):
         if not isinstance(section, dict):
             sections[name] = _hidden()
         elif name in PUBLIC_AS_IS:
-            sections[name] = section
+            sections[name] = _label_rows(section, masker)
         elif name in PUBLIC:
             sections[name] = PUBLIC[name](section)
         else:
             sections[name] = _hidden()
-    out["sections"] = sections
+    handoff, full = sections.get("handoff"), doc["sections"].get("handoff")
+    source = full.get("source") if isinstance(full, dict) else None
+    if handoff and (source or masker.handoff):
+        label, abstract = masker.label(source or masker.handoff)
+        sections["handoff"] = {"state": handoff["state"], "repo": label, **({"abstract": abstract} if abstract else {}),
+                               **{k: v for k, v in handoff.items() if k != "state"}}
+    out["sections"] = {name: masker.scrub(section) for name, section in sections.items()}
     return out
 
 
-def for_display(doc, display):
-    return public(doc) if display == "public" else doc
+def for_display(doc, display, mask=None):
+    return public(doc, mask) if display == "public" else doc
+
+
+def repo_text(row):
+    return f"{row['repo']} ({row['abstract']})" if row.get("abstract") else str(row["repo"])
 
 
 def _item_label(item):
@@ -163,7 +194,8 @@ def summary(section, name):
             counts[key] = counts.get(key, 0) + 1
         return f"{len(rows)} repos: " + ", ".join(f"{v} {k}" for k, v in sorted(counts.items()))
     if name == "handoff":
-        return f"{len(section['rows'])} rows" + (f" from {section['source']}" if section.get("source") else "")
+        source = section.get("source") or (repo_text(section) if section.get("repo") else "")
+        return f"{len(section['rows'])} rows" + (f" from {source}" if source else "")
     if name == "billing" and "credits" not in section:
         return f"Copilot usage {section.get('state', '')}"
     if name == "billing":
@@ -183,10 +215,10 @@ def summary(section, name):
         parts = []
         for r in section["rows"]:
             if r.get("state") != "ok":
-                parts.append(f"{r['repo']} {r['path']}: unknown ({r.get('reason', '')})")
+                parts.append(f"{repo_text(r)} {r['path']}: unknown ({r.get('reason', '')})")
             else:
                 found = ", ".join(f"{v} {k}" for k, v in r["counts"].items() if v) or "0 rows"
-                parts.append(f"{r['repo']} {r['path']}: {found}")
+                parts.append(f"{repo_text(r)} {r['path']}: {found}")
         return "; ".join(parts)
     return section.get("state", "")
 
@@ -205,11 +237,27 @@ def _e(value):
     return html.escape(str(value), quote=True)
 
 
+class Raw(str):
+    """A table cell that is already HTML."""
+
+
+def _repo_cell(row):
+    """The repository's shown name; an alias carries its abstract as small text and as a tooltip. Never a link."""
+    if not row.get("abstract"):
+        return row["repo"]
+    return Raw(f'<span title="{_e(row["abstract"])}">{_e(row["repo"])}</span><br><small class="abstract">{_e(row["abstract"])}</small>')
+
+
+def _cell(c):
+    if isinstance(c, tuple):
+        return f'<td class="{_e(c[1])}">{_e(c[0])}</td>'
+    return f"<td>{c}</td>" if isinstance(c, Raw) else f"<td>{_e(c)}</td>"
+
+
 def _table(header, rows):
     out = ["<table><thead><tr>", *(f"<th>{_e(h)}</th>" for h in header), "</tr></thead><tbody>"]
     for row in rows:
-        out.append("<tr>" + "".join(f'<td class="{_e(c[1])}">{_e(c[0])}</td>' if isinstance(c, tuple) else f"<td>{_e(c)}</td>"
-                                    for c in row) + "</tr>")
+        out.append("<tr>" + "".join(_cell(c) for c in row) + "</tr>")
     out.append("</tbody></table>")
     return "".join(out)
 
@@ -232,20 +280,22 @@ def _body(name, s):
     if name == "billing" and "credits" not in s:
         return f'<p class="{UP_CLASS.get(s.get("state"), "unknown")}">Copilot usage: {_e(s.get("state", ""))}</p>'
     if name == "members":
-        rows = [(r["repo"], _ci(r), r.get("ci_workflow", ""), r.get("ci_at", ""), release_label(r),
+        rows = [(_repo_cell(r), _ci(r), r.get("ci_workflow", ""), r.get("ci_at", ""), release_label(r),
                  r.get("open_prs", ""), r.get("open_issues", "")) for r in s["rows"]]
         return _table(("Repository", "Last CI run (default branch)", "Workflow", "At (local)", "Latest release", "Open PRs",
                        "Open issues"), rows)
     if name == "handoff":
         source = f"<p>From {_e(s['source'])}.</p>" if s.get("source") else ""
+        if s.get("abstract"):
+            source += f'<p><small class="abstract">{_e(s["abstract"])}</small></p>'
         return source + _table(s["columns"], [(r["item"], r["status"]) for r in s["rows"]])
     if name == "requirements":
         rows = []
         for r in s["rows"]:
             if r.get("state") != "ok":
-                rows.append((r["repo"], r["path"], "", (f"unknown: {r.get('reason', '')}", "unknown")))
+                rows.append((_repo_cell(r), r["path"], "", (f"unknown: {r.get('reason', '')}", "unknown")))
             else:
-                rows.append((r["repo"], r["path"], ", ".join(r.get("columns", [])),
+                rows.append((_repo_cell(r), r["path"], ", ".join(r.get("columns", [])),
                              ", ".join(f"{v} {k}" for k, v in r["counts"].items() if v) or "0 rows"))
         return _table(("Repository", "File", "Column", "Rows by status"), rows)
     pairs = []
@@ -270,18 +320,23 @@ def page(doc):
         f"<title>Ecosystem status {_e(doc['time'])}</title>",
         "<style>body{font-family:Segoe UI,sans-serif;margin:1.5em;color:#222}table{border-collapse:collapse;margin:.4em 0 1.2em}"
         "th,td{border:1px solid #ccc;padding:.25em .6em;text-align:left;vertical-align:top}th{background:#f2f2f2}"
-        ".unknown{color:#8a5a00}.bad{color:#b00020}.ok{color:#1b5e20}h2{margin-bottom:.2em}</style>",
+        ".unknown{color:#8a5a00}.bad{color:#b00020}.ok{color:#1b5e20}h2{margin-bottom:.2em}.abstract{color:#555}</style>",
         "</head><body>",
         f"<h1>Ecosystem status</h1><p>Collected at {_e(doc['time'])} on {_e(doc['date'])} (laptop time). "
         f"Concentrator {_e(doc['version'])}. "
-        + ("Public view: billing figures, the handoff's source and every host, address, port and unit are left out. "
+        + ("Public view: billing figures, the handoff's issue, private repositories' names and every host, address, port and "
+           "unit are left out. "
            if doc.get("view") == "public" else "")
         + "This page reloads every 60 s; the data stays on this laptop.</p>",
     ]
     if doc.get("note"):
         parts.append(f'<p class="unknown">{_e(doc["note"])}</p>')
     for name, section in doc["sections"].items():
-        parts.append(f"<h2>{_e(TITLES.get(name, name))}</h2>")
+        title = TITLES.get(name, name)
+        if name == "handoff" and doc.get("view") == "public":
+            # The full title's issue number would point into the handoff repository.
+            title = f"Handoff ({section['repo']})" if section.get("repo") else "Handoff"
+        parts.append(f"<h2>{_e(title)}</h2>")
         parts.append(_body(name, section))
     parts.append("</body></html>\n")
     return "\n".join(parts)

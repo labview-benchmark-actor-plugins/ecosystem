@@ -67,7 +67,7 @@ class StatusCache:
             return self._doc
 
 
-def make_handler(cache, origins, token=None, display="full"):
+def make_handler(cache, origins, token=None, display="full", mask=None):
     allowed = frozenset(o.rstrip("/") for o in origins)
 
     class Handler(BaseHTTPRequestHandler):
@@ -124,7 +124,7 @@ def make_handler(cache, origins, token=None, display="full"):
         def _doc(self, query):
             """`?view=public` narrows a full display; nothing widens a public one."""
             asked = urllib.parse.parse_qs(query).get("view", [])
-            return render.for_display(cache.get(), "public" if display == "public" or "public" in asked else "full")
+            return render.for_display(cache.get(), "public" if display == "public" or "public" in asked else "full", mask)
 
         def do_GET(self):
             if not self._host_ok():
@@ -166,9 +166,9 @@ class LoopbackServer(ThreadingHTTPServer):
         super().server_bind()
 
 
-def make_server(port, cache, origins, token=None, display="full"):
+def make_server(port, cache, origins, token=None, display="full", mask=None):
     """The address is fixed to the loopback; there is no host parameter on purpose."""
-    return LoopbackServer((HOST, port), make_handler(cache, origins, token, display))
+    return LoopbackServer((HOST, port), make_handler(cache, origins, token, display, mask))
 
 
 def _read_state(path):
@@ -192,10 +192,10 @@ def _forget(path, token):
         pass
 
 
-def serve(port, cache, origins, out=None, state_file=None, display="full"):
+def serve(port, cache, origins, out=None, state_file=None, display="full", mask=None):
     token = secrets.token_hex(16)
     try:
-        server = make_server(port, cache, origins, token, display)
+        server = make_server(port, cache, origins, token, display, mask)
     except OSError as e:
         print(f"ServeError: cannot listen on {HOST}:{port} ({e.strerror or e}); is the concentrator already serving?",
               file=sys.stderr)
