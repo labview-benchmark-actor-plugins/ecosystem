@@ -24,7 +24,7 @@ def collect(cfg, note, collect_all=collectors.collect_all):
 
 
 def cmd_status(args, cfg, note, path, out, collect_all):
-    doc = collect(cfg, note, collect_all)
+    doc = render.for_display(collect(cfg, note, collect_all), cfg["display"])
     page = render.page(doc)
     folder = collectors.write_files(doc, page, config.status_dir(path))
     if args.html:
@@ -39,12 +39,17 @@ def cmd_status(args, cfg, note, path, out, collect_all):
 def cmd_serve(args, cfg, note, path, out, collect_all):
     port = args.port or cfg["serve_port"]
     folder = config.status_dir(path)
-    cache = server.StatusCache(lambda: collect(cfg, note, collect_all),
-                               on_collect=lambda doc: collectors.write_files(doc, render.page(doc), folder))
+    display = cfg["display"]
+
+    def write(doc):
+        shown = render.for_display(doc, display)
+        collectors.write_files(shown, render.page(shown), folder)
+
+    cache = server.StatusCache(lambda: collect(cfg, note, collect_all), on_collect=write)
     # The working folder of a process cannot be removed, so the server leaves the install folder an uninstall removes.
     folder.parent.mkdir(parents=True, exist_ok=True)
     os.chdir(folder.parent)
-    return server.serve(port, cache, cfg["owui_origins"], out, config.server_state(path))
+    return server.serve(port, cache, cfg["owui_origins"], out, config.server_state(path), display)
 
 
 def cmd_stop(path, out):

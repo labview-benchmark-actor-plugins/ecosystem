@@ -22,7 +22,9 @@ DEFAULTS = {
     "billing": {"user": "", "included_credits": 0},
     "requirement_sources": [],
     "serve_port": DEFAULT_PORT,
+    "display": "full",
 }
+DISPLAYS = ("full", "public")
 
 
 class ConfigError(Exception):
@@ -90,4 +92,6 @@ def load(path):
         raise ConfigError("serve_port must be a whole number from 1024 to 65535")
     if not isinstance(cfg["owui_origins"], list) or not all(isinstance(o, str) for o in cfg["owui_origins"]):
         raise ConfigError("owui_origins must be a list of origins such as \"https://chat.example\"")
+    if cfg["display"] not in DISPLAYS:
+        raise ConfigError("display must be \"full\" or \"public\"")
     return cfg, ""

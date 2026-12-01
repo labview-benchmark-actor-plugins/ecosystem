@@ -8,6 +8,8 @@
   "members": ["example-owner/ecosystem", "example-owner/ecosystem-control"],
   "handoff": {"repo": "example-owner/ecosystem-control", "issue": 372, "comment_id": 0, "first_column": "Stream"},
   "billing": {"user": "example-user", "included_credits": 300},
-  "requirement_sources": [{"repo": "example-owner/ecosystem", "path": "docs/installer-spec/syrs.md"}],
-  "serve_port": 8765
+  "requirement_sources": [{"repo": "example-owner/ecosystem", "path": "docs/installer-spec/syrs.md"},
+                          {"repo": "example-owner/member-example", "path": "docs/requirements.md", "status_column": "Verification"}],
+  "serve_port": 8765,
+  "display": "full"
 }
