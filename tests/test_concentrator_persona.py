@@ -8,6 +8,7 @@ import os
 import re
 import tempfile
 import unittest
+import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -120,6 +121,16 @@ class TestKit(Base):
             self.assertEqual(list(self.dir.glob("vsix.bin*")), [])
         with self.assertRaisesRegex(persona.KitError, "https"):
             persona.download(self.files[0], dest, lambda url, timeout: FakeResponse(self.blobs["vsix"], "http://x.example/a"))
+
+    def test_a_redirect_away_from_https_is_refused_before_it_is_followed(self):
+        handler = persona.HttpsOnlyRedirect()
+        req = urllib.request.Request("https://github.com/o/r/releases/download/t/OpenSSH-Win64.zip")
+        fp = io.BytesIO(b"")
+        with self.assertRaisesRegex(persona.KitError, "OpenSSH-Win64.zip: the download was redirected away from https"):
+            handler.redirect_request(req, fp, 302, "Found", {}, "http://objects.example/a.zip")
+        self.assertTrue(fp.closed)
+        follow = handler.redirect_request(req, io.BytesIO(b""), 302, "Found", {}, "https://objects.example/a.zip")
+        self.assertEqual(follow.full_url, "https://objects.example/a.zip")
 
     def test_a_cached_file_that_no_longer_matches_is_deleted_then_fetched_again(self):
         self.cache_kit()
@@ -266,7 +277,7 @@ class TestPersonaRun(Base):
         known = self.exchange / persona.KNOWN_HOSTS
         self.assertEqual(known.read_text(encoding="ascii"), "203.0.113.7 " + HOST_KEY + "\n")
         argv = self.ssh[0]
-        for option in ("StrictHostKeyChecking=yes", f"UserKnownHostsFile={known}", "PasswordAuthentication=no", "BatchMode=yes"):
+        for option in ("StrictHostKeyChecking=yes", f'UserKnownHostsFile="{known}"', "PasswordAuthentication=no", "BatchMode=yes"):
             self.assertIn(option, argv)
         self.assertEqual(argv[argv.index("-i") + 1], str(config.secrets_dir(self.cfg_path) / persona.KEY_NAME))
         self.assertEqual(argv[-2], "WDAGUtilityAccount@203.0.113.7")

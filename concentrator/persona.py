@@ -116,9 +116,20 @@ def matches(path, entry):
     return digest(path) == (entry["size"], entry["sha256"])
 
 
+class HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuses a redirect to anything but https before it is followed, so no hop is ever sent in plain text."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urlsplit(newurl).scheme.lower() != "https":
+            if fp is not None:
+                fp.close()
+            raise KitError(f"{Path(urlsplit(req.full_url).path).name}: the download was redirected away from https")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def default_open(url, timeout):
     req = urllib.request.Request(url, headers={"User-Agent": f"ecosystem-concentrator/{__version__}"})
-    return urllib.request.urlopen(req, timeout=timeout)
+    return urllib.request.build_opener(HttpsOnlyRedirect).open(req, timeout=timeout)
 
 
 def download(entry, dest, opener=default_open, timeout=DOWNLOAD_TIMEOUT):
@@ -144,6 +155,8 @@ def download(entry, dest, opener=default_open, timeout=DOWNLOAD_TIMEOUT):
                         h.update(chunk)
                         f.write(chunk)
         except (urllib.error.URLError, OSError, ValueError) as e:
+            if isinstance(e, urllib.error.HTTPError):
+                e.close()
             raise KitError(f"{name}: download failed: {getattr(e, 'reason', e)}") from None
         if n != size or h.hexdigest() != entry["sha256"]:
             raise KitError(f"{name}: got {n} bytes with SHA-256 {h.hexdigest()}; the pin is {size} bytes with {entry['sha256']}")
@@ -430,7 +443,7 @@ def wait_ready(exchange, deadline, clock, sleep, processes, started):
 
 def ssh_argv(env, key, known_hosts, ip):
     return [tool(env, "ssh.exe"), "-i", str(key), "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=yes",
-            "-o", f"UserKnownHostsFile={known_hosts}", "-o", "GlobalKnownHostsFile=NUL", "-o", "PasswordAuthentication=no",
+            "-o", f'UserKnownHostsFile="{known_hosts}"', "-o", "GlobalKnownHostsFile=NUL", "-o", "PasswordAuthentication=no",
             "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "LogLevel=ERROR", f"WDAGUtilityAccount@{ip}"]
 
 
