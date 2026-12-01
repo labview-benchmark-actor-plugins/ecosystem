@@ -28,14 +28,17 @@ The installer is per user: it never asks for administrator rights and writes onl
 3. To update, run a newer installer over the old one: it stops the running server, replaces every file, rewrites the entries (which is
    how the laptop Open WebUI entry point follows the configuration) and starts the server again.
 4. To uninstall, use *Installed apps* or `uninstall.exe /S` in the install folder. It stops the server, then removes the program, the
-   entries, the generated `.wsb` and the status files. Your `concentrator.json` stays.
+   entries, the generated `.wsb`, the status files, the sandbox kit cache (`%LOCALAPPDATA%\Ecosystem\sandbox-kit`) and the sandbox
+   exchange folder (`%LOCALAPPDATA%\Ecosystem\sandbox-exchange`). Your `concentrator.json` and the `secrets` folder (the sandbox key
+   `%LOCALAPPDATA%\Ecosystem\secrets\sandbox_ed25519`) stay; delete `secrets` by hand if you no longer want the key.
 
 The Start Menu folder *Ecosystem* gets:
 
 | Entry | Opens |
 |---|---|
 | Ecosystem Status | `http://127.0.0.1:<serve_port>/` |
-| Workstation Open WebUI (Sandbox) | Windows Sandbox with the generated `workstation-owui.wsb`: networking on, no mapped folder, vGPU, clipboard, printer, audio and video input off, protected client, 4096 MB; Edge opens `workstation_owui_url` |
+| Workstation Open WebUI (Sandbox) | Windows Sandbox with the generated `workstation-owui.wsb` (see [Sandbox](#sandbox)); Edge opens `workstation_owui_url` |
+| Benchmark Actor Persona (Sandbox) | A console that runs `persona` (see [Benchmark Actor persona](#benchmark-actor-persona)) and waits for Enter |
 | Laptop Open WebUI | `thirdparty_owui_url` |
 
 The Startup folder gets *Ecosystem Concentrator*, which runs `serve` hidden (`pythonw`) at logon. There is no scheduled task. An entry
@@ -62,9 +65,45 @@ the installer starts no server, not even from a real install's Startup entry.
 | `billing` | `{user, included_credits}`: this month's Copilot usage (credits, gross, net) and the credits left |
 | `requirement_sources` | `[{repo, path, status_column}]`: requirement files whose rows are counted by state; `status_column` is optional (default `Status`, any case) |
 | `serve_port` | The local port, 1024–65535 (default 8765) |
+| `persona_ollama_url` | Optional; the Ollama the persona uses (e.g. `http://<workstation>:11435`); default `workstation_owui_url`'s host with `workstation_ollama_port` |
+| `persona_model` | Optional; the persona's model (default `qwen3:8b`) |
 | `display` | `full` (default) or `public`: `public` shows the [public view](#public-view) on every surface: the page, `status.json`, the files and the command line |
 
 `gh` must be logged in as you (`gh auth status`); the concentrator ignores `GH_TOKEN` and `GITHUB_TOKEN`.
+
+## Sandbox
+
+Both sandbox entries use one `.wsb`, written beside the configuration each time an entry runs. It always has networking on, vGPU,
+clipboard, printer, audio and video input off, a protected client and 4096 MB, and its logon command opens Edge at
+`workstation_owui_url` exactly as before. When the sandbox kit is cached and verified and VS Code and Node are found on the laptop, it
+also maps:
+
+| Laptop folder | In the sandbox | Access |
+|---|---|---|
+| `%LOCALAPPDATA%\Ecosystem\sandbox-kit` | `C:\kit` | read-only |
+| The VS Code program folder | `C:\Tools\VSCode` | read-only |
+| The Node program folder | `C:\Tools\node` | read-only |
+| `%LOCALAPPDATA%\Ecosystem\sandbox-exchange` | `C:\exchange` | read-write |
+
+Nothing else is mapped: the laptop holds customer data. A folder that is a drive root, a whole profile, `Program Files`, Windows or
+TEMP, or that contains the `Ecosystem` data folder, is never mapped. The logon script then checks every kit file against the manifest,
+installs the Benchmark Actor extension (with VS Code's AI features and welcome screens off), lbabus and a key-only `sshd` reachable
+only from the laptop. Without the kit, or without VS Code or Node, the entry still opens the workstation Open WebUI and skips the rest.
+The Workstation entry never downloads; the persona entry does.
+
+## Benchmark Actor persona
+
+*Benchmark Actor Persona (Sandbox)* (or `python -m concentrator persona`):
+
+1. Fetches the sandbox kit if it is missing, from the official GitHub release assets pinned by size and SHA-256 in
+   [`sandbox-kit.json`](sandbox-kit.json): the Benchmark Actor VSIX, Win32-OpenSSH and `lbabus` (self-contained, so no .NET runtime).
+   Any mismatch deletes the file and stops (fail closed); nothing is used unverified.
+2. Creates the key `%LOCALAPPDATA%\Ecosystem\secrets\sandbox_ed25519` (empty passphrase) only if it is missing.
+3. Attaches to the open sandbox when its exchange heartbeat is alive, or starts one. A sandbox that is not ours (no heartbeat) is
+   reported plainly and fails within 90 s.
+4. Over SSH, runs the bridge self-test and the prompt "Show the benchmark series" with `persona_model`, then compares the viewer's
+   `seriesHash` with a direct `get_benchmark_series` call.
+5. Prints the sandbox IP, both receipts, the match line and `RESULT: PASS` or `RESULT: FAIL`, then waits for Enter.
 
 ## Open WebUI tool
 
