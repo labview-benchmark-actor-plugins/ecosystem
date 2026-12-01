@@ -14,7 +14,7 @@ Private until the operator publishes it. Every requirement has a decision (or th
 | INST-REQ-006 | D-R1-2, D-R6-1 | ARCH-1, ARCH-2 | INST-TC-006 | specified |
 | INST-REQ-067 | D-R4-1 | ARCH-1 | INST-TC-002 | specified |
 | INST-REQ-103 | D-R4-1 | ARCH-1, ARCH-5 | INST-TC-059 | specified |
-| INST-REQ-068 | D-R2-6, D-R1-2 | ARCH-1 | INST-TC-005 | specified |
+| INST-REQ-068 | D-R2-6, D-R1-2, D17 | ARCH-1 | INST-TC-005 | specified |
 | INST-REQ-007 | D-R4-5 | ARCH-2 | INST-TC-007 | specified |
 | INST-REQ-008 | D-R4-5 | ARCH-2 | INST-TC-007 | specified |
 | INST-REQ-009 | D-R4-5 | ARCH-2 | INST-TC-008 | specified |
@@ -164,3 +164,4 @@ Private until the operator publishes it. Every requirement has a decision (or th
 | D-R6-11 | INST-REQ-048 |
 | D-R6-12 | INST-REQ-034, INST-REQ-036 |
 | D-R6-13 | INST-REQ-030, INST-REQ-092 |
+| D17 | INST-REQ-068 |

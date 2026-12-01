@@ -2,7 +2,7 @@
 
 Private until the operator publishes it.
 
-All decisions were taken on 2026-11-21 in the discovery rounds recorded in issue #36 (and #39, #40). "Decided" means the operator chose it. "Adopted" means a default that the operator did not object to when asked. Each id is `D-R<round>-<n>`. Round 6 holds the operator's answers of 2026-11-21 to all thirteen open questions, OQ-001 to OQ-013. The short quotes are the operator's own words (at most 25 words each). A line "Changed by" marks an earlier decision that a later round changed.
+Decisions D-R1-1 to D-R6-13 were taken on 2026-11-21 in the discovery rounds recorded in issue #36 (and #39, #40). "Decided" means the operator chose it. "Adopted" means a default that the operator did not object to when asked. Each id is `D-R<round>-<n>`. Round 6 holds the operator's answers of 2026-11-21 to all thirteen open questions, OQ-001 to OQ-013. The short quotes are the operator's own words (at most 25 words each). A line "Changed by" marks an earlier decision that a later round changed. D17 is the operator's answer of 2026-12-01 on ecosystem-control#480 ([comment](https://github.com/svelderrainruiz/ecosystem-control/issues/480#issuecomment-7312357500)) and keeps that issue's number; a line "Amended by D17" marks the decisions it amends.
 
 Links: R1 is the issue body [#36](https://github.com/svelderrainruiz/ecosystem-control/issues/36). R2 [comment](https://github.com/svelderrainruiz/ecosystem-control/issues/36#issuecomment-7060984678). R3 [comment](https://github.com/svelderrainruiz/ecosystem-control/issues/36#issuecomment-7061152058). Time zone [comment](https://github.com/svelderrainruiz/ecosystem-control/issues/36#issuecomment-7061266309). Own-PC test [comment](https://github.com/svelderrainruiz/ecosystem-control/issues/36#issuecomment-7061576050). R4 [comment](https://github.com/svelderrainruiz/ecosystem-control/issues/36#issuecomment-7061674107). Reviewer r5 report [comment](https://github.com/svelderrainruiz/ecosystem-control/issues/36#issuecomment-7064454011). R5 answers [comment](https://github.com/svelderrainruiz/ecosystem-control/issues/36#issuecomment-7064490132). R6 answers: the two answer comments of [#48](https://github.com/svelderrainruiz/ecosystem-control/issues/48) (the first for D-R6-1 to D-R6-5, the last for D-R6-6 to D-R6-13).
 
@@ -11,7 +11,7 @@ Links: R1 is the issue body [#36](https://github.com/svelderrainruiz/ecosystem-c
 | Id | Decision | Who | Quote or note | Flag |
 |----|----------|-----|---------------|------|
 | D-R1-1 | One shared framework plus one small installer per use case. The laptop runner was first. | Decided, "as proposed" | | Changed by D-R2-1 (the harmless check now goes first). |
-| D-R1-2 | Contributors and partners build the installer from source only; nobody receives a binary from us. NSIS 3.10 pinned, one build script, stock plugins only. | Decided | "build from source only, never a binary from us" | The "stock plugins only" part came with the proposal and was not objected to (adopted). Refined by D-R2-6 and D-R4-5. |
+| D-R1-2 | Contributors and partners build the installer from source only; nobody receives a binary from us. NSIS 3.10 pinned, one build script, stock plugins only. | Decided | "build from source only, never a binary from us" | The "stock plugins only" part came with the proposal and was not objected to (adopted). Refined by D-R2-6 and D-R4-5. Amended by D17. |
 | D-R1-3 | One schema generates the screens and the silent mode. Secrets are never on a command line. Inputs: URLs, keys or tokens, allow-lists, folder paths, proxy or DNS settings, partner or organisation ID, the LabVIEW version, and the NI Docker image with its variant (Windows or Linux) and year. Licence data was not selected. | Decided | | Licence handling added by D-R3-1. "2025 has no Windows variant" was the operator's statement and was later observed to be true (see risks file). |
 | D-R1-4 | Silent mode serves our own automated tests and IT teams deploying to many PCs. | Decided | | |
 | D-R1-5 | The full document set, complete enough to rebuild the installer from it, gated by a repo-standards-review run and an independent reviewer. | Decided, "as proposed" | | |
@@ -25,7 +25,7 @@ Links: R1 is the issue body [#36](https://github.com/svelderrainruiz/ecosystem-c
 | D-R2-3 | The installer contains no secrets. A separate, repeatable "add secrets" step exists. One key per PC. | Decided | | |
 | D-R2-4 | LabVIEW source: the operator said NI needs no development licence for CI/CD use in containers. The reviewer read NI's text as needing an organisation development licence. | Decided (statement) | "NI requires no development license on docker windows or linux containers as long as" it is used for CI or CD | Settled in practice by D-R3-1 (screen plus local record). |
 | D-R2-5 | Release gate: two independent builds must match, and an AI agent must rebuild the installer from the spec alone. | Decided | | Changed by D-R5-2 (no claim until two real builds match). |
-| D-R2-6 | No `.exe` is committed to Git. Each signed release publishes only the expected fingerprint (hash). | Adopted | | |
+| D-R2-6 | No `.exe` is committed to Git. Each signed release publishes only the expected fingerprint (hash). | Adopted | | Amended by D17. |
 | D-R2-7 | The full document set stays. | Adopted | | |
 
 ## Round 3
@@ -85,4 +85,10 @@ Links: R1 is the issue body [#36](https://github.com/svelderrainruiz/ecosystem-c
 | D-R6-12 | The installer refuses to set up a runner for a second forge on a PC. | Decided | "Refuse a second forge on a PC" | Answer to OQ-011. Refines D-R2-2 (a partner may own both forges; a PC serves one). |
 | D-R6-13 | The runner service runs under a dedicated virtual service account, and its folder is under the machine's program-data location. | Decided | "Dedicated virtual service account; folder in the machine's program-data location" | Answer to OQ-012. Refines D-R3-4. |
 
-Count: 5 + 7 + 6 + 9 + 9 + 13 = 49 decisions.
+## Ecosystem decisions (ecosystem-control#480)
+
+| Id | Decision | Who | Quote or note | Flag |
+|----|----------|-----|---------------|------|
+| D17 | D1 stands: every versioned release carries `installer.exe` and its expected fingerprint (SHA-256 in `SHA256SUMS`). Partners still build from source, and a partner counts as calibrated only when their own build reproduces the published fingerprint (ecosystem-control#483 PO4). | Decided, 2026-12-01 14:16:08 (Amsterdam) | "d1_stands" | Amends D-R1-2, D-R2-6 and INST-REQ-068. |
+
+Count: 5 + 7 + 6 + 9 + 9 + 13 + 1 = 50 decisions.

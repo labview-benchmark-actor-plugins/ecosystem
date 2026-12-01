@@ -6,7 +6,7 @@ Build script for the installer (ARCH-2). Standard library only.
 - `pins.json`: the only source of hashes: NSIS 3.10 portable zip (url, sha256) and the fixed compile inputs (defines, script commands, flags). The zip hash was recorded on first download (trust on first use); confirm it against the publisher before relying on it.
 - Git and the container engine are only checked, never installed. The zip is downloaded into `$XDG_CACHE_HOME/ecosystem-installer` (default `~/.cache/ecosystem-installer`), per user; the script refuses to run as root.
 - Fixed inputs (INST-REQ-013): `SetDateSave off`, `Unicode true`, `SetCompressor /SOLID lzma`, dictionary size, sorted file list, no date or time macros. Passing the script commands with `-X` and the resulting equal hashes are INFERRED, not yet proven (INST-REQ-014); SL-4's guest run compiles for real.
-- The repository holds no installer binary and no signature (INST-REQ-005); a release publishes only the expected sha256.
+- The repository holds no installer binary and no signature (INST-REQ-005); a release publishes the installer and its expected sha256 (INST-REQ-068).
 - A hand-test kit for the interactive installer in a Windows VM (#137): [VM-TEST.md](VM-TEST.md) is the checklist and `guest/vm-state.ps1` the read-only report of the footprint; the kit's `installer.exe` is built outside Git.
 - Build and hand-test on your own Windows PC (#235): [BUILD-WINDOWS.md](BUILD-WINDOWS.md) builds the same kit on the real Windows PC with one VS Code task, `Installer: build test kit` ([tools/build-windows.ps1](../tools/build-windows.ps1), #243). It can then run the kit in Windows Sandbox, and it reports UI bugs with the `installer-ui` issue form.
 

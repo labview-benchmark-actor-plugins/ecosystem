@@ -16,7 +16,7 @@ Priority: M = must, S = should. Method: T = test, I = inspection, D = demonstrat
 | INST-REQ-006 | The build script shall compare the sha256 of the installer it built with the one published beside the SSH-signed release tag and report match or mismatch. | D-R1-2, D-R6-1 | M | T | INST-TC-006 |
 | INST-REQ-067 | The installer shall not repeat the fingerprint pause while the signer is unchanged. | D-R4-1 | M | T | INST-TC-002 |
 | INST-REQ-103 | The installer shall, when a run with a window that is not the elevated copy starts without a signer fingerprint (a double click), ask for the 64 hex digits on a page shown before every other page, keep that page with a box naming the problem while the typed value is malformed, apply INST-REQ-001, 002, 003 and 067 to the typed fingerprint as to a given one (a No or a refusal ends the run with exit code 3), and hand it to the elevated copy; a given malformed fingerprint, a silent run and the elevated copy are refused as before. | D-R4-1 | M | T | INST-TC-059 |
-| INST-REQ-068 | Each signed release shall publish only the expected fingerprint (hash) of the installer. | D-R2-6, D-R1-2 | M | I | INST-TC-005 |
+| INST-REQ-068 | Each signed release shall publish the installer and its expected fingerprint (hash), so a partner's own build can be checked against it. | D-R2-6, D-R1-2, D17 | M | I | INST-TC-005 |
 
 ## 2. Build from source
 

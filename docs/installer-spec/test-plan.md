@@ -40,7 +40,7 @@ Windows 10, Windows Home and the other refused editions (Windows 11 Education, W
 | INST-TC-002 | L2 | 002 | TC-001 done | Run again | No pause; the stored fingerprint is used |
 | INST-TC-003 | L2, L1 | 003 | Stored signer A | Run an installer signed by B (L1: silent) | Stops before any build step, shows both fingerprints, asks again (L1: non-zero exit) |
 | INST-TC-004 | L2 | 004 | Clean PC | Start through the extension command | Screen shows exactly the closed list of INST-REQ-004 (version, who signed, second builder, what changed, folder and service, administrator rights, internet addresses) and nothing else; the second-builder item reads "not yet checked" while no two builders have matched |
-| INST-TC-005 | L0 | 005 | Repository checkout | List tracked files; read the release notes template | No installer `.exe` tracked; the release publishes only the expected fingerprint |
+| INST-TC-005 | L0 | 005 | Repository checkout | List tracked files; read the release notes template | No installer `.exe` tracked; the release publishes the installer and its expected fingerprint |
 | INST-TC-006 | L1 | 006 | Release fingerprint known | Build; then build with a changed source file | First build reports match, second reports mismatch; the published fingerprint comes with an SSH-signed tag |
 | INST-TC-007 | L1 | 007, 008 | No NSIS present | Download zip; then tamper one byte | Genuine zip is used; tampered zip is refused with a message |
 | INST-TC-008 | L1 | 009, 010 | PATH without Git, then without the container engine | Run the build and the check | Tool named as missing; nothing installed; present tools only reported |

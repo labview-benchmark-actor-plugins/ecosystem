@@ -58,7 +58,7 @@ The site's member list (`src/data/members.json` in ecosystem-site, last changed 
 
 - Priority: M = must, S = should.
 - Verification: T = test, I = inspection, D = demonstration, A = analysis, followed by how.
-- Source: a decision recorded on ecosystem-control#480: D1 to D6 (comment 7309635743), D9 to D16 (comment 7310838167), or the commander's answers C1 to C5 (comment 7312215164); the operator's follow-up of 2026-12-01 13:02 to that issue ("follow-up"); the operator's standing grant G22 (ecosystem-ops#49); or a named document. wei05 is a private repository: its documents are cited by name only.
+- Source: a decision recorded on ecosystem-control#480: D1 to D6 (comment 7309635743), D9 to D16 (comment 7310838167), the commander's answers C1 to C5 (comment 7312215164), or D17 (comment 7312357500); the operator's follow-up of 2026-12-01 13:02 to that issue ("follow-up"); the operator's standing grant G22 (ecosystem-ops#49); or a named document. wei05 is a private repository: its documents are cited by name only.
 - Ecosystem host: the operator's laptop or the workstation, the operator's machines of D12. A partner's PC is not an ecosystem host (C3).
 - Test set: the fixed set of north-star test frames of the bake-off (SYS-REQ-029). The fit criteria of SYS-REQ-035 to SYS-REQ-039 take each frame, hit and frame pair of it to be labelled with the expected answer.
 - Trace cells: CodeRef names only `INST-REQ` rows of the [SRS](./srs.md), TestID only `INST-TC` cases of the [test plan](./test-plan.md), and TestArtifact only test files of this repository. An empty cell means that no software requirement, test case or test file exists for the row yet.
@@ -91,7 +91,7 @@ The site's member list (`src/data/members.json` in ecosystem-site, last changed 
 
 | ID | Requirement | Rationale | Fit Criterion | Verification | Source | Priority | TestID | TestArtifact | CodeRef | Status |
 |---|---|---|---|---|---|---|---|---|---|---|
-| SYS-REQ-010 | Each versioned release shall carry the installer kit: `installer.exe`, `VM-TEST.md` and `vm-state.ps1`. | A tester needs the whole kit from one release. | The release's asset list holds all three files. | I: `gh api repos/svelderrainruiz/ecosystem/releases/tags/<tag>`. | ecosystem-control#480 D1 | M | | | | specified |
+| SYS-REQ-010 | Each versioned release shall carry the installer kit: `installer.exe`, `VM-TEST.md` and `vm-state.ps1`. | A tester needs the whole kit from one release, and a partner, who still builds from source, counts as calibrated only when their own build reproduces the published installer's fingerprint. | The release's asset list holds all three files. | I: `gh api repos/svelderrainruiz/ecosystem/releases/tags/<tag>`. | ecosystem-control#480 D1, D17 (comment 7312357500) | M | INST-TC-005 | | INST-REQ-068 | specified |
 | SYS-REQ-011 | Each versioned release shall carry the `verify/` package. | D1 makes the claim-verification loop part of the toolchain. | The release holds one asset whose files are byte-identical to the tracked files under `verify/` at the tag's commit. | T: unpack the asset and compare it with `git ls-tree` of the tag. | ecosystem-control#480 D1 | M | | | | specified |
 | SYS-REQ-012 | Each versioned release shall carry the NSIS 3.10 ZIP whose sha256 equals the one recorded in `installer/pins.json`. | The Windows build uses only the pinned ZIP, so the release keeps it available. | The asset's sha256 equals `nsis.sha256` in `installer/pins.json` at the tag's commit. | T: `Get-FileHash` of the asset against the pin. | ecosystem-control#480 D1; `installer/pins.json` | M | INST-TC-007 | tests/test_installer_build.py | INST-REQ-007, INST-REQ-008 | specified |
 | SYS-REQ-013 | Each versioned release shall carry `tools/build-windows.ps1`. | The Windows build script is part of the toolchain. | The asset is byte-identical to `tools/build-windows.ps1` at the tag's commit. | I: compare the sha256 of the asset and of the file. | ecosystem-control#480 D1 | M | | | | specified |
@@ -161,17 +161,16 @@ The site's member list (`src/data/members.json` in ecosystem-site, last changed 
 ## Open Issues
 
 1. The wiki generator cannot write this scope yet. `wiki_generate.py` at RSR `v0.15.0` generates only the `software` and `test` scopes, and its configuration has one SRS path; repo-standards-review#1 tracks the gap. Until it ships, `.wiki-generator.json` leaves the `system` scope out, the wiki publishes this file as a document page, and SYS-REQ-009 is not met (C1).
-2. D1 conflicts with the SRS. D1, and so SYS-REQ-010, puts `installer.exe` in every release, but INST-REQ-068 lets a signed release publish only the installer's expected hash (INST-TC-005; decisions D-R1-2 and D-R2-6). The question is with the operator.
-3. `tools/build-windows.ps1` still clones and builds `svelderrainruiz/ecosystem-control` (branch `develop`), a private repository, so a released copy (SYS-REQ-013) cannot build for a reader of this repository.
-4. On 2026-12-01 the release `installer-test-4d71a8a09e98` has `immutable=false`, while the other four `installer-test-*` releases have `immutable=true`; SYS-REQ-021 does not hold yet.
-5. D10, D15 and C2 are not in the software specification yet. `installer/pins.json` has no CPython or npTDMS pins, `installer/licences.py` checks none of the terms of SYS-REQ-017, the [SRS](./srs.md) has no `INST-REQ` row for installing CPython, and slice-plan answer O-2 (Python is not assumed on the target PC) predates D10. SYS-REQ-014, SYS-REQ-015, SYS-REQ-017 and SYS-REQ-049 have no CodeRef until the SRS gains those rows.
-6. Where the laptop persona's Knowledge base lives is decided in ecosystem-control#482.
-7. `verify/owui_client.py` sends only `model` and `messages`, so the claim-verification loop uses no Knowledge base. SYS-REQ-043 applies to it only if it is meant to retrieve.
-8. The place of the challenge records of SYS-REQ-044 is not decided.
-9. Some fit criteria are the commander's proposal, not a stated threshold: those of SYS-REQ-007, SYS-REQ-042 and SYS-REQ-044, which rest on the commander's reading of ecosystem-control#480, and the 90 % and 5 % thresholds and the labelled test set of SYS-REQ-035 to SYS-REQ-039.
+2. `tools/build-windows.ps1` still clones and builds `svelderrainruiz/ecosystem-control` (branch `develop`), a private repository, so a released copy (SYS-REQ-013) cannot build for a reader of this repository.
+3. On 2026-12-01 the release `installer-test-4d71a8a09e98` has `immutable=false`, while the other four `installer-test-*` releases have `immutable=true`; SYS-REQ-021 does not hold yet.
+4. D10, D15 and C2 are not in the software specification yet. `installer/pins.json` has no CPython or npTDMS pins, `installer/licences.py` checks none of the terms of SYS-REQ-017, the [SRS](./srs.md) has no `INST-REQ` row for installing CPython, and slice-plan answer O-2 (Python is not assumed on the target PC) predates D10. SYS-REQ-014, SYS-REQ-015, SYS-REQ-017 and SYS-REQ-049 have no CodeRef until the SRS gains those rows.
+5. Where the laptop persona's Knowledge base lives is decided in ecosystem-control#482.
+6. `verify/owui_client.py` sends only `model` and `messages`, so the claim-verification loop uses no Knowledge base. SYS-REQ-043 applies to it only if it is meant to retrieve.
+7. The place of the challenge records of SYS-REQ-044 is not decided.
+8. Some fit criteria are the commander's proposal, not a stated threshold: those of SYS-REQ-007, SYS-REQ-042 and SYS-REQ-044, which rest on the commander's reading of ecosystem-control#480, and the 90 % and 5 % thresholds and the labelled test set of SYS-REQ-035 to SYS-REQ-039.
 
 ## Change log
 
 | Date | Change |
 |------|--------|
-| 2026-12-01 | First draft from ecosystem-control#480: decisions D1 to D6, the operator's follow-up of 13:02, decisions D9 to D16, grant G22 and the commander's answers C1 to C5: 50 system requirements. |
+| 2026-12-01 | First draft from ecosystem-control#480: decisions D1 to D6, the operator's follow-up of 13:02, decisions D9 to D16, grant G22, the commander's answers C1 to C5 and decision D17: 50 system requirements. |
