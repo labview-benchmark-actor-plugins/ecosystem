@@ -62,6 +62,7 @@ the installer starts no server, not even from a real install's Startup entry.
 | `billing` | `{user, included_credits}`: this month's Copilot usage (credits, gross, net) and the credits left |
 | `requirement_sources` | `[{repo, path, status_column}]`: requirement files whose rows are counted by state; `status_column` is optional (default `Status`, any case) |
 | `serve_port` | The local port, 1024–65535 (default 8765) |
+| `display` | `full` (default) or `public`: `public` shows the [public view](#public-view) on every surface: the page, `status.json`, the files and the command line |
 
 `gh` must be logged in as you (`gh auth status`); the concentrator ignores `GH_TOKEN` and `GITHUB_TOKEN`.
 
@@ -99,7 +100,24 @@ time.
   `Verification` column with cells like `Verified: ...` or `Planned: ...`. A file where no table has such a column is `unknown` with
   that reason, not 0 rows. The page shows which column was counted.
 
-Every `unknown`, whether a whole section or a single value inside one, carries a one-line reason.
+In the full view, every `unknown`, whether a whole section or a single value inside one, carries a one-line reason.
+
+## Public view
+
+For an audience, set `"display": "public"`, or open `http://127.0.0.1:<serve_port>/?view=public` (also `/status.json?view=public`).
+The query only narrows: with `display` set to `public`, `?view=full` still shows the public view. The collectors and
+`/openapi.json` do not change; the view is made when the page and the JSON are written.
+
+| Section | Public view |
+|---|---|
+| members, requirements | As in the full view (names and counts) |
+| billing | Only the level, no figures: `ok`, `warn` (80% of `included_credits` used) or `over` (more than `included_credits` used, or a net amount above 0) |
+| handoff | Only the Stream and State columns, without the issue or comment it comes from; links become `[link]`, addresses `[address]` and long ids `[id]` |
+| workstation | Open WebUI, PostgreSQL and Ollama as `up`, `down` or `unknown`, with the version when up, for example `Open WebUI 0.13.4: up` |
+| laptop | Windows Sandbox, Docker Desktop, Ollama, Python and Laptop Open WebUI, in the same way |
+
+No host, address, port, unit name, ssh alias, URL or reason text from the workstation or the laptop appears; a section that could not
+be collected shows `unknown` with "details are hidden in the public view".
 
 ## Build the installer kit
 

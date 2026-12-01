@@ -75,6 +75,7 @@ class TestConfig(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             c, note = config.load(Path(d) / "concentrator.json")
         self.assertEqual(c["serve_port"], 8765)
+        self.assertEqual(c["display"], "full")
         self.assertIn("using defaults", note)
 
     def test_values_merge_over_defaults(self):
@@ -87,7 +88,8 @@ class TestConfig(unittest.TestCase):
     def test_bad_port_and_bad_json_are_refused(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "c.json"
-            for text in ('{"serve_port": 80}', '{"serve_port": "8765"}', "[1]", "{not json", '{"owui_origins": "https://a"}'):
+            for text in ('{"serve_port": 80}', '{"serve_port": "8765"}', "[1]", "{not json", '{"owui_origins": "https://a"}',
+                         '{"display": "demo"}'):
                 p.write_text(text, encoding="utf-8")
                 with self.assertRaises(config.ConfigError):
                     config.load(p)
@@ -600,6 +602,94 @@ class TestRender(unittest.TestCase):
         self.assertNotIn("UTC", page)
 
 
+NEXT_STEP = "Rotate the workstation key before the private review"
+HANDOFF_372 = """| Stream | Owner | State | Next step |
+|---|---|---|---|
+| runner | Laptop | PR merged, see https://github.com/o/c/issues/372#issuecomment-4756775101 | """ + NEXT_STEP + """ |
+| docs | Workstation | waiting on 203.0.113.7 (comment 4756775101) | Ask the operator |
+"""
+PRIVATE = {"workstation_ssh_alias": "ws-private", "workstation_owui_url": "http://203.0.113.7:8080", "workstation_ollama_port": 11435,
+           "thirdparty_owui_url": "https://chat.example/"}
+IPV4 = re.compile(r"\b\d{1,3}(\.\d{1,3}){3}\b")
+
+
+def full_doc(up=True):
+    """A full document from the real collectors, fed with private-looking answers."""
+    c = cfg(**PRIVATE, handoff={"repo": "o/c", "issue": 372, "comment_id": 7}, billing={"user": "someone", "included_credits": 300})
+    answers = {"http://203.0.113.7:8080/api/version": (200, '{"version":"0.13.4"}'),
+               "http://127.0.0.1:11434/api/version": (200, '{"version":"0.12.3"}'), "https://chat.example/": (200, "")} if up else {}
+    ssh = (0, REMOTE, "") if up else (255, "", "ssh: connect to host 203.0.113.7 port 22: Connection timed out\n")
+    docker = (0, "Name  Docker Desktop\nStatus  running\n", "") if up else collectors.ToolError("docker: not found")
+    doc = sample_doc()
+    doc["sections"].update(
+        handoff=collectors.collect_handoff(c, FakeRun(("issues/comments/7", ok({"body": HANDOFF_372})))),
+        billing=collectors.collect_billing(c, FakeRun(("billing/usage", ok(USAGE))), NOW),
+        workstation=collectors.collect_workstation(c, FakeRun(("ssh", ssh)), FakeHttp(answers)),
+        laptop=collectors.collect_laptop(c, FakeRun(("docker", docker)), FakeHttp(answers), {"windir": "W"}, lambda p: up))
+    return doc
+
+
+class TestPublicView(unittest.TestCase):
+    def outputs(self, doc):
+        shown = render.public(doc)
+        return shown, (json.dumps(shown), render.page(shown), render.text(shown))
+
+    def test_public_output_holds_no_address_figure_next_step_or_private_name(self):
+        for up in (True, False):
+            doc = full_doc(up)
+            self.assertRegex(json.dumps(doc) + render.page(doc), IPV4 if not up else "credits")
+            shown, outs = self.outputs(doc)
+            self.assertEqual(shown["view"], "public")
+            for out in outs:
+                self.assertIsNone(IPV4.search(out), out)
+                for word in ("credits", "gross", "$", NEXT_STEP, "o/c#372", "4756775101", "github.com/o/c", "203.0.113",
+                             "workstation.example", "chat.example", "ws-private", "postgresql@", "postgresql.service",
+                             "open-webui.service", ":8080", "11435", "127.0.0.1"):
+                    self.assertNotIn(word.lower(), out.lower(), (up, word))
+
+    def test_public_keeps_names_up_down_versions_and_the_two_handoff_columns(self):
+        shown, (data, page, text) = self.outputs(full_doc(True))
+        self.assertIn("Open WebUI 0.13.4: up, PostgreSQL: up, Ollama 0.12.3: up", text)
+        self.assertIn("Windows Sandbox: up, Docker Desktop: up, Ollama 0.12.3: up, Python ", text)
+        self.assertIn("<td>Open WebUI</td><td>0.13.4</td><td class=\"ok\">up</td>", page)
+        self.assertEqual(shown["sections"]["handoff"]["columns"], ["Stream", "State"])
+        self.assertEqual([r["item"] for r in shown["sections"]["handoff"]["rows"]], ["runner", "docs"])
+        self.assertEqual(shown["sections"]["handoff"]["rows"][1]["status"], "waiting on [address] (comment [id])")
+        self.assertEqual(shown["sections"]["billing"], {"state": "over"})
+        self.assertEqual(shown["sections"]["members"], sample_doc()["sections"]["members"])
+        self.assertIn("Public view", page)
+
+    def test_a_failed_check_is_unknown_or_down_without_its_reason(self):
+        shown, (_, _, text) = self.outputs(full_doc(False))
+        ws, lap = shown["sections"]["workstation"], shown["sections"]["laptop"]
+        self.assertEqual((ws["state"], ws["reason"]), ("unknown", render.PUBLIC_HIDDEN))
+        self.assertEqual([(i["name"], i["state"]) for i in ws["components"]],
+                         [("Open WebUI", "down"), ("PostgreSQL", "unknown"), ("Ollama", "unknown")])
+        self.assertEqual([(i["name"], i["state"]) for i in lap["components"]],
+                         [("Windows Sandbox", "down"), ("Docker Desktop", "unknown"), ("Ollama", "down"), ("Python", "up"),
+                          ("Laptop Open WebUI", "down")])
+        self.assertEqual(render.public({"sections": {"handoff": {"state": "unknown", "reason": "gh: o/c#372"}, "new": {"x": 1}}})
+                         ["sections"], {"handoff": render._hidden(), "new": render._hidden()})
+
+    def test_billing_shows_only_its_level(self):
+        for credits, net, level in ((100, 0, "ok"), (240, 0, "warn"), (301, 0, "over"), (10, 0.4, "over")):
+            s = {"state": "ok", "credits": credits, "net": net, "gross": 9.0, "included_credits": 300}
+            self.assertEqual(render.public({"sections": {"billing": s}})["sections"]["billing"], {"state": level})
+        self.assertEqual(render.billing_level({"credits": 5, "included_credits": 0, "net": 0}), "over")
+
+    def test_full_view_is_the_document_as_it_was(self):
+        doc = full_doc(True)
+        before = json.dumps(doc)
+        self.assertIs(render.for_display(doc, "full"), doc)
+        render.public(doc)
+        self.assertEqual(json.dumps(doc), before)
+        page, text = render.page(doc), render.text(doc)
+        self.assertIn("130.5 credits used, 169.5 left of 300; gross 5.22, net 0.40", text)
+        self.assertIn("2 rows from o/c#372", text)
+        self.assertIn("From o/c#372.", page)
+        self.assertNotIn("Public view", page + text)
+
+
 class TestCli(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -620,6 +710,17 @@ class TestCli(unittest.TestCase):
         self.assertIn("refresh", (self.dir / "status" / "status.html").read_text(encoding="utf-8"))
         self.assertTrue((self.dir / "copy.html").is_file())
         self.assertEqual(sorted(p.name for p in (self.dir / "status").iterdir()), ["status.html", "status.json"])
+
+    def test_a_public_display_reaches_the_output_and_both_files(self):
+        self.cfg.write_text(json.dumps({"serve_port": 8799, "display": "public"}), encoding="utf-8")
+        out = Out()
+        self.assertEqual(cli.main(["status", "--json"], out=out, collect_all=lambda c: full_doc(True)), 0)
+        written = (self.dir / "status" / "status.json").read_text(encoding="utf-8")
+        page = (self.dir / "status" / "status.html").read_text(encoding="utf-8")
+        self.assertEqual(json.loads(out.text), json.loads(written))
+        self.assertEqual(json.loads(written)["sections"]["billing"], {"state": "over"})
+        self.assertNotIn("credits", written + page)
+        self.assertIn("Public view", page)
 
     def test_status_text_and_a_bad_config(self):
         out = Out()

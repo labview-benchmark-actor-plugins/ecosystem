@@ -15,7 +15,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest.mock import patch
 
-from concentrator import __version__, cli, config, kit, server, shortcuts
+from concentrator import __version__, cli, config, kit, render, server, shortcuts
 
 ROOT = Path(__file__).resolve().parents[1]
 PKG = ROOT / "concentrator"
@@ -129,6 +129,51 @@ class TestServer(unittest.TestCase):
         self.assertEqual(self.request("POST", "/stop", {server.STOP_HEADER: TOKEN})[0], 204)
         self.thread.join(5)
         self.assertFalse(self.thread.is_alive())
+
+
+class TestServerViews(unittest.TestCase):
+    """`?view=public` narrows the page and the JSON; a public display cannot be widened by the query."""
+    FULL = {**DOC, "note": "no configuration at a private path", "sections": {
+        "handoff": {"state": "ok", "source": "o/c#372", "columns": ["Stream", "State"], "rows": [{"item": "a", "status": "b"}]},
+        "billing": {"state": "ok", "period": "2026-12", "items": 1, "credits": 10, "gross": 0.4, "net": 0.0,
+                    "included_credits": 300, "credits_left": 290}}}
+
+    def start(self, display):
+        srv = server.make_server(0, server.StatusCache(lambda: self.FULL), [ORIGIN], TOKEN, display)
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        return srv.server_address[1]
+
+    def get(self, port, path):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            conn.request("GET", path)
+            return conn.getresponse().read().decode("utf-8")
+        finally:
+            conn.close()
+
+    def test_the_query_narrows_a_full_display(self):
+        port = self.start("full")
+        self.assertEqual(json.loads(self.get(port, "/status.json")), self.FULL)
+        self.assertEqual(self.get(port, "/"), render.page(self.FULL))
+        public = json.loads(self.get(port, "/status.json?view=public"))
+        self.assertEqual((public["view"], public["sections"]["billing"]), ("public", {"state": "ok"}))
+        self.assertNotIn("note", public)
+        page = self.get(port, "/?view=public")
+        self.assertEqual(page, render.page(render.public(self.FULL)))
+        self.assertNotIn("credits", page)
+        self.assertNotIn("o/c#372", page)
+        self.assertEqual(json.loads(self.get(port, "/openapi.json"))["paths"]["/status.json"]["get"]["operationId"], "getEcosystemStatus")
+
+    def test_a_public_display_stays_public(self):
+        port = self.start("public")
+        for path in ("/status.json", "/status.json?view=full"):
+            self.assertEqual(json.loads(self.get(port, path)), render.public(self.FULL), path)
+        for path in ("/", "/?view=full", "/index.html?view=public"):
+            self.assertEqual(self.get(port, path), render.page(render.public(self.FULL)), path)
 
 
 class TestStop(unittest.TestCase):

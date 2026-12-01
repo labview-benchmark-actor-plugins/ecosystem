@@ -14,6 +14,7 @@ import socket
 import sys
 import threading
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -66,7 +67,7 @@ class StatusCache:
             return self._doc
 
 
-def make_handler(cache, origins, token=None):
+def make_handler(cache, origins, token=None, display="full"):
     allowed = frozenset(o.rstrip("/") for o in origins)
 
     class Handler(BaseHTTPRequestHandler):
@@ -120,15 +121,20 @@ def make_handler(cache, origins, token=None):
             self.send_header("Content-Length", "0")
             self.end_headers()
 
+        def _doc(self, query):
+            """`?view=public` narrows a full display; nothing widens a public one."""
+            asked = urllib.parse.parse_qs(query).get("view", [])
+            return render.for_display(cache.get(), "public" if display == "public" or "public" in asked else "full")
+
         def do_GET(self):
             if not self._host_ok():
                 return
             origin = self._origin()
-            path = self.path.split("?", 1)[0]
+            path, _, query = self.path.partition("?")
             if path in ("/", "/index.html"):
-                self._send(200, render.page(cache.get()), "text/html; charset=utf-8", origin)
+                self._send(200, render.page(self._doc(query)), "text/html; charset=utf-8", origin)
             elif path == "/status.json":
-                self._send(200, json.dumps(cache.get(), ensure_ascii=False), "application/json; charset=utf-8", origin)
+                self._send(200, json.dumps(self._doc(query), ensure_ascii=False), "application/json; charset=utf-8", origin)
             elif path == "/openapi.json":
                 self._send(200, json.dumps(openapi(self.server.server_address[1])), "application/json; charset=utf-8", origin)
             else:
@@ -160,9 +166,9 @@ class LoopbackServer(ThreadingHTTPServer):
         super().server_bind()
 
 
-def make_server(port, cache, origins, token=None):
+def make_server(port, cache, origins, token=None, display="full"):
     """The address is fixed to the loopback; there is no host parameter on purpose."""
-    return LoopbackServer((HOST, port), make_handler(cache, origins, token))
+    return LoopbackServer((HOST, port), make_handler(cache, origins, token, display))
 
 
 def _read_state(path):
@@ -186,10 +192,10 @@ def _forget(path, token):
         pass
 
 
-def serve(port, cache, origins, out=None, state_file=None):
+def serve(port, cache, origins, out=None, state_file=None, display="full"):
     token = secrets.token_hex(16)
     try:
-        server = make_server(port, cache, origins, token)
+        server = make_server(port, cache, origins, token, display)
     except OSError as e:
         print(f"ServeError: cannot listen on {HOST}:{port} ({e.strerror or e}); is the concentrator already serving?",
               file=sys.stderr)
