@@ -36,9 +36,14 @@ REASON_TRIM = 160
 # Tokens in the environment would override the operator's own gh login.
 GH_TOKEN_VARS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
 # `latestRelease` skips pre-releases, so the newest releases are listed instead and the first published one is shown.
+RELEASES = "{nodes{tagName isPrerelease isDraft} pageInfo{hasNextPage endCursor}}"
 MEMBER_QUERY = ("query($owner:String!,$name:String!){repository(owner:$owner,name:$name){"
-                "defaultBranchRef{name} releases(first:10,orderBy:{field:CREATED_AT,direction:DESC}){nodes{tagName isPrerelease isDraft}} "
+                "defaultBranchRef{name} releases(first:10,orderBy:{field:CREATED_AT,direction:DESC})" + RELEASES + " "
                 "pullRequests(states:OPEN){totalCount} issues(states:OPEN){totalCount}}}")
+# Read only when every release listed so far is a draft.
+RELEASE_QUERY = ("query($owner:String!,$name:String!,$after:String!){repository(owner:$owner,name:$name){"
+                 "releases(first:100,after:$after,orderBy:{field:CREATED_AT,direction:DESC})" + RELEASES + "}}")
+RELEASE_PAGES = 10
 CURL_EXITS = {6: "the host name did not resolve", 7: "nothing answers on that port", 28: "it timed out",
               127: "curl is not installed"}
 
@@ -112,12 +117,35 @@ def local_time(stamp):
         return ""
 
 
-def newest_release(repository):
-    """(tag, is a pre-release) of the newest published release, pre-releases included; ("none", False) without one."""
-    for node in ((repository.get("releases") or {}).get("nodes") or []):
-        if isinstance(node, dict) and not node.get("isDraft") and node.get("tagName"):
-            return str(node["tagName"]), bool(node.get("isPrerelease"))
-    return "none", False
+def graphql(run, query, **variables):
+    data = gh_json(run, "graphql", "-f", f"query={query}", *(a for k, v in variables.items() for a in ("-f", f"{k}={v}")))
+    if data.get("errors"):
+        raise ToolError(data["errors"][0].get("message", "GraphQL error"))
+    return data
+
+
+def newest_release(releases, next_page=None, pages=RELEASE_PAGES):
+    """(tag, is a pre-release) of the newest published release, pre-releases included; ("none", False) without one.
+    Pages of drafts are followed through `next_page(cursor)`, at most `pages` of them."""
+    seen = 0
+    for page in range(pages + 1):
+        nodes = releases.get("nodes") or []
+        for node in nodes:
+            if isinstance(node, dict) and not node.get("isDraft") and node.get("tagName"):
+                return str(node["tagName"]), bool(node.get("isPrerelease"))
+        seen += len(nodes)
+        info = releases.get("pageInfo") or {}
+        if not (next_page and info.get("hasNextPage") and info.get("endCursor")):
+            return "none", False
+        if page == pages:
+            break
+        releases = next_page(info["endCursor"]) or {}
+    raise ToolError(f"the newest {seen} releases are all drafts")
+
+
+def release_page(run, owner, name, after):
+    data = graphql(run, RELEASE_QUERY, owner=owner, name=name, after=after)
+    return ((data.get("data") or {}).get("repository") or {}).get("releases") or {}
 
 
 def collect_members(cfg, run):
@@ -131,9 +159,7 @@ def collect_members(cfg, run):
             continue
         owner, name = repo.split("/")
         try:
-            data = gh_json(run, "graphql", "-f", f"query={MEMBER_QUERY}", "-f", f"owner={owner}", "-f", f"name={name}")
-            if data.get("errors"):
-                raise ToolError(data["errors"][0].get("message", "GraphQL error"))
+            data = graphql(run, MEMBER_QUERY, owner=owner, name=name)
             r = (data.get("data") or {}).get("repository")
             if not r:
                 raise ToolError("repository not found")
@@ -141,9 +167,13 @@ def collect_members(cfg, run):
             rows.append({"repo": repo, **unknown(e)})
             continue
         branch = (r.get("defaultBranchRef") or {}).get("name") or ""
-        release, prerelease = newest_release(r)
-        row = {"repo": repo, "state": "ok", "default_branch": branch, "release": release, "prerelease": prerelease,
+        row = {"repo": repo, "state": "ok", "default_branch": branch, "release": "none", "prerelease": False,
                "open_prs": r["pullRequests"]["totalCount"], "open_issues": r["issues"]["totalCount"]}
+        try:
+            row["release"], row["prerelease"] = newest_release(
+                r.get("releases") or {}, lambda after, owner=owner, name=name: release_page(run, owner, name, after))
+        except (ToolError, AttributeError, TypeError) as e:
+            row.update(release="unknown", release_reason=one_line(e))
         if not branch:
             row.update(ci="unknown", ci_reason="no default branch")
         else:

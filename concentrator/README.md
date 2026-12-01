@@ -83,7 +83,8 @@ Each collector has a timeout. A failure shows `unknown` with a one-line reason a
 time.
 
 - **members**: `gh api` with your login. The release is the newest published one, pre-releases included (GraphQL's `latestRelease`
-  skips pre-releases); drafts are skipped.
+  skips pre-releases); drafts are skipped. While every release listed so far is a draft, older pages (100 each, at most 10) are read;
+  past them the release is `unknown` with that reason.
 - **handoff**: the issue body or comment of `handoff`.
 - **billing**: `gh api /users/<user>/settings/billing/usage?year=Y&month=M`, products matching `copilot`.
 - **workstation**: one `ssh -o BatchMode=yes -o ConnectTimeout=8 <alias>` with read-only commands (`systemctl is-active` of Open WebUI,

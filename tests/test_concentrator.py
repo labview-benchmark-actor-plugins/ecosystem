@@ -154,7 +154,7 @@ class TestMembers(unittest.TestCase):
         row = collectors.collect_members(cfg(members=["o/r"]), run)["rows"][0]
         self.assertEqual((row["release"], row["prerelease"]), ("concentrator-v0.1.0", True))
         query = next(a for a in run.calls[0][0] if a.startswith("query="))
-        self.assertIn("releases(first:10,orderBy:{field:CREATED_AT,direction:DESC}){nodes{tagName isPrerelease isDraft}}", query)
+        self.assertIn("releases(first:10,orderBy:{field:CREATED_AT,direction:DESC}){nodes{tagName isPrerelease isDraft}", query)
         self.assertNotIn("latestRelease", query)
         doc = sample_doc()
         doc["sections"]["members"]["rows"][0].update(release="concentrator-v0.1.0", prerelease=True)
@@ -162,6 +162,40 @@ class TestMembers(unittest.TestCase):
         member["data"]["repository"]["releases"]["nodes"] = []
         row = collectors.collect_members(cfg(members=["o/r"]), FakeRun(("graphql", ok(member)), ("actions/runs", ok(RUNS))))["rows"][0]
         self.assertEqual((row["release"], row["prerelease"]), ("none", False))
+
+    def test_pages_of_drafts_are_read_until_a_published_release(self):
+        def page(cursor, *tags, more=True):
+            nodes = [{"tagName": t.lstrip("~"), "isPrerelease": False, "isDraft": t.startswith("~")} for t in tags]
+            return {"nodes": nodes, "pageInfo": {"hasNextPage": more, "endCursor": cursor}}
+
+        member = json.loads(json.dumps(MEMBER))
+        member["data"]["repository"]["releases"] = page("c1", *["~d"] * 10)
+        older = {"data": {"repository": {"releases": page("c2", "~d", "v0.9.0", "v0.8.0")}}}
+        run = FakeRun(("after=c1", ok(older)), ("graphql", ok(member)), ("actions/runs", ok(RUNS)))
+        row = collectors.collect_members(cfg(members=["o/r"]), run)["rows"][0]
+        self.assertEqual((row["state"], row["release"], row["prerelease"], row["open_prs"]), ("ok", "v0.9.0", False, 2))
+        argv = run.calls[1][0]
+        self.assertTrue({"owner=o", "name=r", "after=c1"} <= set(argv))
+        self.assertIn("releases(first:100,after:$after,orderBy:{field:CREATED_AT,direction:DESC})",
+                      next(a for a in argv if a.startswith("query=")))
+
+        older = {"data": {"repository": {"releases": page(None, "~d", more=False)}}}
+        run = FakeRun(("after=c1", ok(older)), ("graphql", ok(member)), ("actions/runs", ok(RUNS)))
+        row = collectors.collect_members(cfg(members=["o/r"]), run)["rows"][0]
+        self.assertEqual(row["release"], "none")
+
+        endless = {"data": {"repository": {"releases": page("c1", *["~d"] * 100)}}}
+        run = FakeRun(("after=c1", ok(endless)), ("graphql", ok(member)), ("actions/runs", ok(RUNS)))
+        row = collectors.collect_members(cfg(members=["o/r"]), run)["rows"][0]
+        self.assertEqual((row["state"], row["release"]), ("ok", "unknown"))
+        self.assertEqual(row["release_reason"], f"the newest {10 + 100 * collectors.RELEASE_PAGES} releases are all drafts")
+        self.assertEqual(sum("after=c1" in c[0] for c in run.calls), collectors.RELEASE_PAGES)
+        self.assertEqual(render.release_label(row), f"unknown: {row['release_reason']}")
+
+        run = FakeRun(("after=c1", gh_fail("Something went wrong")), ("graphql", ok(member)), ("actions/runs", ok(RUNS)))
+        row = collectors.collect_members(cfg(members=["o/r"]), run)["rows"][0]
+        self.assertEqual((row["state"], row["release"], row["open_issues"]), ("ok", "unknown", 5))
+        self.assertIn("Something went wrong", row["release_reason"])
 
     def test_gh_failure_is_unknown_with_a_reason(self):
         s = collectors.collect_members(cfg(members=["o/r", "not a repo"]), FakeRun(("graphql", gh_fail("Could not resolve"))))
@@ -483,7 +517,11 @@ class TestCollectAll(unittest.TestCase):
 
     def test_every_unknown_carries_a_reason(self):
         no_conclusion = {"workflow_runs": [{"conclusion": None, "name": "ci", "updated_at": "2026-12-01T13:00:00Z"}]}
-        run = FakeRun(("graphql", ok(MEMBER)), ("actions/runs", ok(no_conclusion)), ("docker desktop status", (0, "", "")),
+        drafts = json.loads(json.dumps(MEMBER))
+        drafts["data"]["repository"]["releases"] = {"nodes": [{"tagName": "d", "isDraft": True}],
+                                                    "pageInfo": {"hasNextPage": True, "endCursor": "c1"}}
+        run = FakeRun(("after=c1", gh_fail()), ("graphql", ok(drafts)), ("actions/runs", ok(no_conclusion)),
+                      ("docker desktop status", (0, "", "")),
                       ("ssh", (0, "@@owui\n@@pg\n@@ollama\ncurl exit 7\n@@df\n", "")),
                       ("issues/comments", ok({"body": "no table"})), ("contents", contents("no table either")))
         http = FakeHttp({"http://workstation.example:8080/api/version": (200, b"{}"), "http://127.0.0.1:11434/api/version": (200, b"{}"),
@@ -495,15 +533,21 @@ class TestCollectAll(unittest.TestCase):
         def bare(value, where):
             if isinstance(value, dict):
                 found = [where] if value.get("state") == "unknown" and not value.get("reason") else []
-                if value.get("ci") == "unknown" and not value.get("ci_reason"):
-                    found.append(where + ".ci")
-                return found + [p for k, v in value.items() if k not in ("state", "ci") for p in bare(v, f"{where}.{k}")]
+                for k, v in value.items():
+                    if k == "state":
+                        continue
+                    if v == "unknown":
+                        found += [] if value.get(f"{k}_reason") else [f"{where}.{k}"]
+                    else:
+                        found += bare(v, f"{where}.{k}")
+                return found
             if isinstance(value, list):
                 return [p for i, v in enumerate(value) for p in bare(v, f"{where}[{i}]")]
             return [where] if value == "unknown" else []
 
         text = json.dumps(doc)
-        self.assertGreaterEqual(text.count('"unknown"'), 9)
+        self.assertGreaterEqual(text.count('"unknown"'), 10)
+        self.assertEqual(doc["sections"]["members"]["rows"][0]["release"], "unknown")
         self.assertEqual(bare(doc["sections"], "sections"), [])
         self.assertNotIn("unknown ()", render.text(doc))
         self.assertNotIn("unknown: <", render.page(doc))

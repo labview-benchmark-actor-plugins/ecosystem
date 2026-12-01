@@ -18,6 +18,8 @@ def _state(value):
 
 def release_label(row):
     release = row.get("release", "")
+    if release == "unknown" and row.get("release_reason"):
+        return f"unknown: {row['release_reason']}"
     return f"{release} (pre-release)" if row.get("prerelease") else release
 
 
