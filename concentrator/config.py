@@ -23,8 +23,13 @@ DEFAULTS = {
     "requirement_sources": [],
     "serve_port": DEFAULT_PORT,
     "display": "full",
+    "persona_ollama_url": "",
+    "persona_model": "qwen3:8b",
 }
 DISPLAYS = ("full", "public")
+SANDBOX_KIT_NAME = "sandbox-kit"
+SANDBOX_EXCHANGE_NAME = "sandbox-exchange"
+SECRETS_NAME = "secrets"
 
 
 class ConfigError(Exception):
@@ -52,6 +57,21 @@ def status_dir(path):
 def server_state(path):
     """Where `serve` records its port and stop token, so `stop` ends exactly the server this configuration started."""
     return status_dir(path) / SERVER_STATE_NAME
+
+
+def sandbox_kit_dir(path):
+    """The downloaded, pinned sandbox kit; mapped read-only into Windows Sandbox. An uninstall removes it."""
+    return Path(path).parent / SANDBOX_KIT_NAME
+
+
+def sandbox_exchange_dir(path):
+    """The only folder Windows Sandbox may write: its IP, its sshd host key, its log and its heartbeat. An uninstall removes it."""
+    return Path(path).parent / SANDBOX_EXCHANGE_NAME
+
+
+def secrets_dir(path):
+    """The per-user sandbox key; never mapped into the sandbox, and kept by an uninstall."""
+    return Path(path).parent / SECRETS_NAME
 
 
 def write_atomic(path, data):

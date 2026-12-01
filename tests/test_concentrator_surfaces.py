@@ -323,27 +323,34 @@ class TestShortcuts(unittest.TestCase):
         lines, errors = shortcuts.refresh(self.cfg, self.cfg_path, self.env, ps)
         self.assertEqual(errors, [])
         self.assertEqual(sorted(p.name for p in self.menu.iterdir()),
-                         ["Ecosystem Status.url", "Laptop Open WebUI.url", "Workstation Open WebUI (Sandbox).lnk"])
+                         ["Benchmark Actor Persona (Sandbox).lnk", "Ecosystem Status.url", "Laptop Open WebUI.url",
+                          "Workstation Open WebUI (Sandbox).lnk"])
         self.assertEqual((self.menu / "Ecosystem Status.url").read_bytes(), b"[InternetShortcut]\r\nURL=http://127.0.0.1:8799/\r\n")
         self.assertEqual((self.menu / "Laptop Open WebUI.url").read_bytes(), b"[InternetShortcut]\r\nURL=https://chat.example\r\n")
         wsb = self.cfg_path.parent / "workstation-owui.wsb"
         self.assertEqual(wsb.read_bytes(), shortcuts.wsb_xml(WS_URL).encode("utf-8"))
         self.assertEqual([p.name for p in self.startup.iterdir()], ["Ecosystem Concentrator.lnk"])
-        sandbox, login = ps.calls
-        self.assertEqual(sandbox["ECO_LNK_TARGET"], str(Path("C:\\Windows") / "System32" / "WindowsSandbox.exe"))
-        self.assertEqual(sandbox["ECO_LNK_ARGS"], f'"{wsb}"')
+        sandbox, persona, login = ps.calls
+        # The sandbox entry rewrites the .wsb when it runs (hidden); the persona entry runs in a visible console.
+        self.assertEqual((sandbox["ECO_LNK_ARGS"], sandbox["ECO_LNK_STYLE"]), ("-m concentrator sandbox", "7"))
+        self.assertEqual(Path(sandbox["ECO_LNK_TARGET"]), shortcuts.pythonw())
+        self.assertEqual((persona["ECO_LNK_ARGS"], persona["ECO_LNK_STYLE"]), ("-m concentrator persona", "1"))
+        self.assertEqual(Path(persona["ECO_LNK_TARGET"]).name.lower(), "python.exe")
         self.assertEqual(login["ECO_LNK_ARGS"], "-m concentrator serve")
-        self.assertEqual(login["ECO_LNK_DIR"], str(PKG.parent))
-        self.assertIn("python", Path(login["ECO_LNK_TARGET"]).name.lower())
-        self.assertEqual(len(lines), 5)
+        for call in ps.calls:
+            self.assertEqual(call["ECO_LNK_DIR"], str(PKG.parent))
+            self.assertIn("python", Path(call["ECO_LNK_TARGET"]).name.lower())
+        self.assertEqual(len(lines), 6)
 
     def test_the_start_menu_names_are_the_agreed_ones(self):
-        self.assertEqual(shortcuts.START_MENU_ENTRIES, ("Workstation Open WebUI (Sandbox)", "Laptop Open WebUI", "Ecosystem Status"))
+        self.assertEqual(shortcuts.START_MENU_ENTRIES, ("Workstation Open WebUI (Sandbox)", "Laptop Open WebUI", "Ecosystem Status",
+                                                        "Benchmark Actor Persona (Sandbox)"))
         shortcuts.refresh(self.cfg, self.cfg_path, self.env, FakePs())
         self.assertEqual({p.stem: p.suffix for p in self.menu.iterdir()},
-                         {"Workstation Open WebUI (Sandbox)": ".lnk", "Laptop Open WebUI": ".url", "Ecosystem Status": ".url"})
+                         {"Workstation Open WebUI (Sandbox)": ".lnk", "Laptop Open WebUI": ".url", "Ecosystem Status": ".url",
+                          "Benchmark Actor Persona (Sandbox)": ".lnk"})
         nsi = NSI.read_text(encoding="utf-8")
-        for name in (shortcuts.SANDBOX_NAME, shortcuts.LAPTOP_NAME, shortcuts.STATUS_NAME):
+        for name in (shortcuts.SANDBOX_NAME, shortcuts.LAPTOP_NAME, shortcuts.STATUS_NAME, shortcuts.PERSONA_NAME):
             self.assertIn(f'Delete "$SMPROGRAMS\\Ecosystem\\{name}"', nsi)
 
     def test_entries_without_a_setting_are_removed(self):
@@ -357,7 +364,7 @@ class TestShortcuts(unittest.TestCase):
 
     def test_a_powershell_failure_is_reported_and_the_rest_is_written(self):
         lines, errors = shortcuts.refresh(self.cfg, self.cfg_path, self.env, FakePs(rc=1, write=False))
-        self.assertEqual(len(errors), 2)
+        self.assertEqual(len(errors), 3)
         self.assertIn("PowerShell exit 1", errors[0])
         self.assertTrue((self.menu / "Ecosystem Status.url").is_file())
 
@@ -368,11 +375,16 @@ class TestShortcuts(unittest.TestCase):
         (status / "status.json").write_text("{}", encoding="utf-8")
         (status / "status.html").write_text("", encoding="utf-8")
         (status / "server.json").write_text("{}", encoding="utf-8")
+        for folder in (config.sandbox_kit_dir(self.cfg_path), config.sandbox_exchange_dir(self.cfg_path), config.secrets_dir(self.cfg_path)):
+            folder.mkdir()
+            (folder / "file").write_text("x", encoding="utf-8")
         done = shortcuts.remove(self.cfg_path, self.env)
-        self.assertEqual(len([d for d in done if d.startswith("removed")]), 10)
+        self.assertEqual(len([d for d in done if d.startswith("removed")]), 13)
         self.assertFalse(self.menu.exists())
         self.assertEqual(list(self.startup.iterdir()), [])
-        self.assertEqual([p.name for p in self.cfg_path.parent.iterdir()], ["concentrator.json"])
+        # The kit cache and the exchange go; the configuration and the sandbox key stay.
+        self.assertEqual(sorted(p.name for p in self.cfg_path.parent.iterdir()), ["concentrator.json", "secrets"])
+        self.assertTrue((config.secrets_dir(self.cfg_path) / "file").is_file())
 
     def test_default_folders_are_the_users_own(self):
         start = Path("/a", "Microsoft", "Windows", "Start Menu", "Programs")
@@ -401,7 +413,8 @@ class TestNsis(unittest.TestCase):
     def test_installs_every_runtime_file_per_user(self):
         files = set(re.findall(r'^\s*File "\$\{PKG\}\\([^"]+)"', self.text, re.M))
         runtime = {p.name for p in PKG.glob("*.py") if p.name != "kit.py"}
-        self.assertEqual(files, runtime | {"concentrator.example.json", "README.md"})
+        scripts = {f"sandbox\\{p.name}" for p in (PKG / "sandbox").iterdir()}
+        self.assertEqual(files, runtime | scripts | {"concentrator.example.json", "sandbox-kit.json", "README.md"})
         self.assertTrue(all((PKG / f).is_file() for f in files))
         self.assertIn("RequestExecutionLevel user", self.text)
         self.assertIn(r'InstallDir "$LOCALAPPDATA\Programs\EcosystemConcentrator"', self.text)
@@ -413,7 +426,9 @@ class TestNsis(unittest.TestCase):
         self.assertIn('ecosystem-status.cmd" shortcuts --remove"', self.text)
         self.assertIn('DeleteRegKey HKCU "${UNINST_KEY}"', self.text)
         self.assertNotIn("concentrator.json", self.text)
-        self.assertNotRegex(self.text, r'RMDir /r "\$LOCALAPPDATA\\Ecosystem')
+        self.assertNotRegex(self.text, r"(Delete|RMDir)[^\n]*secrets")
+        removed = re.findall(r'RMDir /r "\$LOCALAPPDATA\\Ecosystem([^"]*)"', self.text)
+        self.assertEqual(removed, ["\\sandbox-kit", "\\sandbox-exchange"])
 
     def test_stops_the_server_before_its_files_change(self):
         install, uninstall = self.text.split('Section "Install"')[1].split('Section "Uninstall"')

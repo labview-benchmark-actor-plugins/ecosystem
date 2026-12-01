@@ -1,4 +1,4 @@
-"""The per-user entry points: three Start Menu entries, the Startup entry that runs `serve` hidden at logon, and the .wsb they open.
+"""The per-user entry points: four Start Menu entries, the Startup entry that runs `serve` hidden at logon, and the .wsb.
 
 No administrator rights and no scheduled task: everything lives in the user's own Start Menu and Startup folders. The .lnk files are
 written by Windows PowerShell's WScript.Shell object, with every value passed in the environment, never in the command text.
@@ -6,6 +6,7 @@ written by Windows PowerShell's WScript.Shell object, with every value passed in
 import base64
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -18,11 +19,13 @@ START_MENU_ENV = "ECOSYSTEM_START_MENU_DIR"
 STARTUP_ENV = "ECOSYSTEM_STARTUP_DIR"
 FOLDER = "Ecosystem"
 # The Start Menu entry names the operator sees (ecosystem-control#491); every file name below is built from them.
-SANDBOX_ENTRY = "Workstation Open WebUI (Sandbox)"  # opens the generated .wsb
+SANDBOX_ENTRY = "Workstation Open WebUI (Sandbox)"  # `concentrator sandbox`: writes the .wsb, then opens it
 LAPTOP_ENTRY = "Laptop Open WebUI"  # a .url to thirdparty_owui_url
 STATUS_ENTRY = "Ecosystem Status"  # a .url to http://127.0.0.1:<serve_port>/, served by `concentrator serve`
-START_MENU_ENTRIES = (SANDBOX_ENTRY, LAPTOP_ENTRY, STATUS_ENTRY)
+PERSONA_ENTRY = "Benchmark Actor Persona (Sandbox)"  # `concentrator persona` in a visible console (ecosystem-control#498)
+START_MENU_ENTRIES = (SANDBOX_ENTRY, LAPTOP_ENTRY, STATUS_ENTRY, PERSONA_ENTRY)
 SANDBOX_NAME = SANDBOX_ENTRY + ".lnk"
+PERSONA_NAME = PERSONA_ENTRY + ".lnk"
 LAPTOP_NAME = LAPTOP_ENTRY + ".url"
 STATUS_NAME = STATUS_ENTRY + ".url"
 STARTUP_NAME = "Ecosystem Concentrator.lnk"
@@ -36,7 +39,7 @@ $s.TargetPath = $env:ECO_LNK_TARGET
 $s.Arguments = $env:ECO_LNK_ARGS
 $s.WorkingDirectory = $env:ECO_LNK_DIR
 $s.Description = $env:ECO_LNK_DESC
-$s.WindowStyle = 7
+$s.WindowStyle = [int]$env:ECO_LNK_STYLE
 $s.Save()
 """
 PS_TIMEOUT = 60
@@ -109,6 +112,12 @@ def pythonw():
     return hidden if hidden.is_file() else exe
 
 
+def python_console():
+    exe = Path(sys.executable)
+    console = exe.with_name("python.exe")
+    return console if exe.name.lower() == "pythonw.exe" and console.is_file() else exe
+
+
 def default_ps(env, values):
     """Runs LNK_SCRIPT once; returns (returncode, output)."""
     ps = windows_dir(env) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
@@ -123,9 +132,12 @@ def default_ps(env, values):
     return p.returncode, (p.stderr or p.stdout or "").strip()
 
 
-def write_lnk(ps, env, path, target, args, workdir, desc):
+MINIMIZED, NORMAL = 7, 1
+
+
+def write_lnk(ps, env, path, target, args, workdir, desc, style=MINIMIZED):
     rc, out = ps(env, {"ECO_LNK_PATH": str(path), "ECO_LNK_TARGET": str(target), "ECO_LNK_ARGS": args,
-                       "ECO_LNK_DIR": str(workdir), "ECO_LNK_DESC": desc})
+                       "ECO_LNK_DIR": str(workdir), "ECO_LNK_DESC": desc, "ECO_LNK_STYLE": str(style)})
     if rc != 0 or not Path(path).is_file():
         raise ShortcutError(f"{Path(path).name}: PowerShell exit {rc}: {' '.join(out.split())[-200:]}")
 
@@ -162,20 +174,24 @@ def refresh(cfg, cfg_path, env=None, ps=default_ps):
         _remove(laptop, lines)
         lines.append(f"skipped {LAPTOP_ENTRY}: thirdparty_owui_url is not a plain http(s) URL")
 
-    wsb, sandbox = data / WSB_NAME, menu / SANDBOX_NAME
+    # Both sandbox entries open this one file; each rewrites it when it runs, with the LBA kit once that is cached.
+    wsb, sandbox, persona = data / WSB_NAME, menu / SANDBOX_NAME, menu / PERSONA_NAME
     if safe_url(cfg.get("workstation_owui_url")):
         _write(wsb, wsb_xml(cfg["workstation_owui_url"]))
         lines.append(f"wrote {wsb}")
-        exe = windows_dir(env) / "System32" / "WindowsSandbox.exe"
-        try:
-            write_lnk(ps, env, sandbox, exe, f'"{wsb}"', data, "Open the workstation's Open WebUI in Windows Sandbox")
-            lines.append(f"wrote {sandbox}")
-        except ShortcutError as e:
-            errors.append(str(e))
+        for path, target, args, desc, style in (
+                (sandbox, pythonw(), "-m concentrator sandbox", "Open the workstation's Open WebUI in Windows Sandbox", MINIMIZED),
+                (persona, python_console(), "-m concentrator persona",
+                 "Run the Benchmark Actor persona in Windows Sandbox and show its receipts", NORMAL)):
+            try:
+                write_lnk(ps, env, path, target, args, install_dir(), desc, style)
+                lines.append(f"wrote {path}")
+            except ShortcutError as e:
+                errors.append(str(e))
     else:
-        _remove(wsb, lines)
-        _remove(sandbox, lines)
-        lines.append(f"skipped {SANDBOX_ENTRY}: workstation_owui_url is not a plain http(s) URL")
+        for path in (wsb, sandbox, persona):
+            _remove(path, lines)
+        lines.append(f"skipped {SANDBOX_ENTRY} and {PERSONA_ENTRY}: workstation_owui_url is not a plain http(s) URL")
 
     login = startup / STARTUP_NAME
     try:
@@ -187,13 +203,18 @@ def refresh(cfg, cfg_path, env=None, ps=default_ps):
 
 
 def remove(cfg_path, env=None):
-    """Removes every entry and every generated file; the configuration file stays."""
+    """Removes every entry and every generated file, the sandbox kit and the exchange; the configuration and secrets stay."""
     env = os.environ if env is None else env
     data = Path(cfg_path).parent
     menu, startup = start_menu_dir(env), startup_dir(env)
     done = []
-    for path in (menu / STATUS_NAME, menu / LAPTOP_NAME, menu / SANDBOX_NAME, startup / STARTUP_NAME, data / WSB_NAME):
+    for path in (menu / STATUS_NAME, menu / LAPTOP_NAME, menu / SANDBOX_NAME, menu / PERSONA_NAME, startup / STARTUP_NAME,
+                 data / WSB_NAME):
         _remove(path, done)
+    for folder in (config.sandbox_kit_dir(cfg_path), config.sandbox_exchange_dir(cfg_path)):
+        if folder.is_dir() and not folder.is_symlink():
+            shutil.rmtree(folder, ignore_errors=True)
+            done.append(f"removed {folder}" if not folder.exists() else f"could not remove all of {folder}")
     status = config.status_dir(cfg_path)
     if status.is_dir():
         for path in sorted(status.iterdir()):
