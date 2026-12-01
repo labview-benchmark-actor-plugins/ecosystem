@@ -140,19 +140,19 @@ class TestWsb(unittest.TestCase):
     def test_matches_the_validated_sandbox_configuration(self):
         text = shortcuts.wsb_xml(WS_URL)
         self.assertEqual(text, (
-            "<Configuration>\r\n"
-            "  <Networking>Default</Networking>\r\n"
-            "  <vGPU>Disable</vGPU>\r\n"
-            "  <ClipboardRedirection>Disable</ClipboardRedirection>\r\n"
-            "  <PrinterRedirection>Disable</PrinterRedirection>\r\n"
-            "  <AudioInput>Disable</AudioInput>\r\n"
-            "  <VideoInput>Disable</VideoInput>\r\n"
-            "  <ProtectedClient>Enable</ProtectedClient>\r\n"
-            "  <MemoryInMB>4096</MemoryInMB>\r\n"
-            "  <LogonCommand>\r\n"
+            "<Configuration>\n"
+            "  <Networking>Default</Networking>\n"
+            "  <vGPU>Disable</vGPU>\n"
+            "  <ClipboardRedirection>Disable</ClipboardRedirection>\n"
+            "  <PrinterRedirection>Disable</PrinterRedirection>\n"
+            "  <AudioInput>Disable</AudioInput>\n"
+            "  <VideoInput>Disable</VideoInput>\n"
+            "  <ProtectedClient>Enable</ProtectedClient>\n"
+            "  <MemoryInMB>4096</MemoryInMB>\n"
+            "  <LogonCommand>\n"
             '    <Command>cmd.exe /c start "" "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe" --no-first-run '
-            "http://workstation.example:8080/</Command>\r\n"
-            "  </LogonCommand>\r\n"
+            "http://workstation.example:8080/</Command>\n"
+            "  </LogonCommand>\n"
             "</Configuration>\r\n"))
 
     def test_xml_content(self):

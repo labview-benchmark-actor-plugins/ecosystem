@@ -65,7 +65,8 @@ def wsb_xml(url):
         "  </LogonCommand>",
         "</Configuration>",
     ]
-    return "\r\n".join(lines) + "\r\n"
+    # Byte for byte the file validated in Windows Sandbox on 2026-12-01: LF between the lines, CRLF after the last one.
+    return "\n".join(lines) + "\r\n"
 
 
 def url_file(url):
