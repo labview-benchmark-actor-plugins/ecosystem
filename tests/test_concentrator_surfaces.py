@@ -251,21 +251,72 @@ class TestStop(unittest.TestCase):
 
 
 class TestStatusCache(unittest.TestCase):
-    def test_recollects_at_most_once_per_60_seconds(self):
+    def test_stale_readers_get_the_last_document_while_one_refresh_runs(self):
         now = [100.0]
-        written = []
-        cache = server.StatusCache(lambda: {"n": now[0]}, clock=lambda: now[0], on_collect=written.append)
+        written, workers = [], []
+        started, release = threading.Event(), threading.Event()
+
+        def collect():
+            if written:
+                workers.append(threading.current_thread())
+                started.set()
+                if not release.wait(5):
+                    raise TimeoutError("stale reader waited for the collector")
+            return {"n": now[0]}
+
+        cache = server.StatusCache(collect, clock=lambda: now[0], on_collect=written.append)
         self.assertEqual(cache.get(), {"n": 100.0})
         now[0] = 159.9
         self.assertEqual(cache.get(), {"n": 100.0})
+        self.assertFalse(started.is_set())
         now[0] = 160.0
+        try:
+            self.assertEqual(cache.get(), {"n": 100.0})
+            self.assertTrue(started.wait(5))
+            self.assertEqual(cache.get(), {"n": 100.0})
+        finally:
+            release.set()
+        workers[0].join(5)
         self.assertEqual(cache.get(), {"n": 160.0})
-        self.assertEqual((cache.collections, len(written)), (2, 2))
+        self.assertEqual((cache.collections, len(written), len(workers)), (2, 2, 1))
 
     def test_a_failed_write_keeps_serving(self):
         def fail(doc):
             raise OSError("disk full")
-        self.assertEqual(server.StatusCache(lambda: DOC, on_collect=fail).get(), DOC)
+        with self.assertLogs("concentrator.server", level="WARNING") as logged:
+            self.assertEqual(server.StatusCache(lambda: DOC, on_collect=fail).get(), DOC)
+        self.assertIn("disk full", logged.output[0])
+
+    def test_failed_background_refresh_retains_document_until_next_attempt(self):
+        now = [0]
+        started = threading.Event()
+        workers = []
+
+        def collect():
+            if now[0]:
+                workers.append(threading.current_thread())
+                started.set()
+                if now[0] == 60:
+                    raise OSError("offline")
+            return {"n": now[0]}
+
+        cache = server.StatusCache(collect, clock=lambda: now[0])
+        self.assertEqual(cache.get(), {"n": 0})
+        now[0] = 60
+        with self.assertLogs("concentrator.server", level="WARNING") as logged:
+            self.assertEqual(cache.get(), {"n": 0})
+            self.assertTrue(started.wait(5))
+            workers[0].join(5)
+        self.assertIn("offline", logged.output[0])
+        now[0] = 119
+        self.assertEqual(cache.get(), {"n": 0})
+        self.assertEqual(len(workers), 1)
+        started.clear()
+        now[0] = 120
+        self.assertEqual(cache.get(), {"n": 0})
+        self.assertTrue(started.wait(5))
+        workers[-1].join(5)
+        self.assertEqual(cache.get(), {"n": 120})
 
 
 WS_URL = "http://workstation.example:8080"

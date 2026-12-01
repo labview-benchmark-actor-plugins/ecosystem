@@ -9,6 +9,7 @@ user can read, and only a POST to /stop carrying that token shuts it down. No ot
 import hmac
 import http.client
 import json
+import logging
 import secrets
 import socket
 import sys
@@ -45,25 +46,47 @@ def openapi(port):
 
 
 class StatusCache:
-    """Recollects at most once per MAX_AGE seconds; concurrent requests wait for the one collection."""
+    """Wait for the first document; serve the last one while a single worker refreshes it."""
 
     def __init__(self, collect, clock=time.monotonic, max_age=MAX_AGE, on_collect=None):
         self._collect, self._clock, self._max_age, self._on_collect = collect, clock, max_age, on_collect
         self._lock = threading.Lock()
-        self._doc, self._at = None, None
+        self._doc, self._worker = None, None
+        self._next_refresh = 0
         self.collections = 0
+
+    def _load(self):
+        doc = self._collect()
+        if self._on_collect:
+            try:
+                self._on_collect(doc)
+            except OSError as exc:
+                logging.getLogger(__name__).warning("Could not write status files: %s", exc)
+        return doc
+
+    def _publish(self, doc):
+        self._doc = doc
+        self._next_refresh = self._clock() + self._max_age
+        self.collections += 1
+
+    def _refresh(self):
+        try:
+            doc = self._load()
+        except OSError as exc:
+            logging.getLogger(__name__).warning("Status refresh failed; keeping the last document: %s", exc)
+            return
+        with self._lock:
+            self._publish(doc)
 
     def get(self):
         with self._lock:
-            if self._doc is None or self._clock() - self._at >= self._max_age:
-                self._doc = self._collect()
-                self._at = self._clock()
-                self.collections += 1
-                if self._on_collect:
-                    try:
-                        self._on_collect(self._doc)
-                    except OSError:
-                        pass
+            if self._doc is None:
+                self._publish(self._load())
+            elif self._clock() >= self._next_refresh and (self._worker is None or not self._worker.is_alive()):
+                self._worker = threading.Thread(target=self._refresh, name="status-refresh", daemon=True)
+                self._worker.start()
+                # Rate-limit attempts even when the background collection fails.
+                self._next_refresh = self._clock() + self._max_age
             return self._doc
 
 
