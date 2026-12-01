@@ -32,6 +32,13 @@ class FakeResponse(io.BytesIO):
         return self.url
 
 
+class InterruptedResponse(FakeResponse):
+    def read(self, size):
+        if self.tell():
+            raise ConnectionResetError("connection lost after first chunk")
+        return super().read(size)
+
+
 class Clock:
     def __init__(self):
         self.t = 0.0
@@ -127,19 +134,32 @@ class TestKit(Base):
         with self.assertRaisesRegex(persona.KitError, "https"):
             persona.download(self.files[0], dest, lambda url, timeout: FakeResponse(self.blobs["vsix"], "http://x.example/a"))
 
-    def test_transport_failure_stops_after_three_fresh_attempts(self):
+    def test_three_interrupted_downloads_stop_without_leaving_a_partial_file(self):
         f = self.files[0]
-        opener = Mock(side_effect=TimeoutError("timed out"))
-        with patch.object(persona.time, "sleep") as sleep, self.assertRaisesRegex(persona.KitError, "timed out"):
+        opener = Mock(side_effect=[InterruptedResponse(b"part") for _ in range(3)])
+        with patch.object(persona.time, "sleep") as sleep, self.assertRaisesRegex(persona.KitError, "connection lost"):
             persona.ensure_kit(self.kit, [f], opener, lambda line: None)
         self.assertEqual(opener.call_args_list, [call(f["url"], persona.DOWNLOAD_TIMEOUT)] * 3)
         self.assertEqual(sleep.call_args_list, [call(1), call(2)])
         self.assertEqual(list(self.kit.iterdir()), [])
 
+    def test_read_error_then_success_publishes_only_complete_pinned_bytes(self):
+        f = self.files[0]
+        dest = self.kit / f["name"]
+        part = dest.with_name(dest.name + ".part")
+        opener = Mock(side_effect=[InterruptedResponse(b"bad"), FakeResponse(self.blobs[f["role"]])])
+        with patch.object(persona.time, "sleep") as sleep:
+            sleep.side_effect = lambda _: self.assertFalse(part.exists())
+            self.assertTrue(persona.ensure_kit(self.kit, [f], opener, lambda line: None))
+        self.assertEqual(list(self.kit.iterdir()), [dest])
+        self.assertEqual(dest.read_bytes(), self.blobs[f["role"]])
+        self.assertEqual(opener.call_args_list, [call(f["url"], persona.DOWNLOAD_TIMEOUT)] * 2)
+
     def test_permanent_http_and_certificate_errors_are_not_retried(self):
         f = self.files[0]
-        for error in (urllib.error.HTTPError(f["url"], 404, "Not Found", {}, io.BytesIO()),
-                      urllib.error.URLError(ssl.SSLCertVerificationError("untrusted certificate"))):
+        cert = ssl.SSLCertVerificationError("untrusted certificate")
+        cert.reason = "CERTIFICATE_VERIFY_FAILED"
+        for error in (urllib.error.HTTPError(f["url"], 404, "Not Found", {}, io.BytesIO()), cert, urllib.error.URLError(cert)):
             with self.subTest(error=error):
                 opener = Mock(side_effect=error)
                 with patch.object(persona.time, "sleep") as sleep, self.assertRaises(persona.KitError):

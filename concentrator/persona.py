@@ -149,7 +149,8 @@ def _network_call(name, operation, *args):
         raise error(f"{name}: download failed: HTTP {e.code}") from None
     except (OSError, http.client.HTTPException) as e:
         reason = getattr(e, "reason", e)
-        error = KitError if isinstance(reason, (ssl.SSLCertVerificationError, http.client.InvalidURL)) else TransientDownloadError
+        permanent = (ssl.SSLCertVerificationError, http.client.InvalidURL)
+        error = KitError if isinstance(e, permanent) or isinstance(reason, permanent) else TransientDownloadError
         raise error(f"{name}: download failed: {reason}") from None
 
 
