@@ -6,12 +6,14 @@ import io
 import json
 import os
 import re
+import ssl
 import tempfile
 import unittest
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 from concentrator import cli, config, persona, shortcuts
 
@@ -117,11 +119,34 @@ class TestKit(Base):
     def test_a_mismatch_fails_closed_and_leaves_nothing(self):
         dest = self.dir / "vsix.bin"
         for data in (b"vsix bytez", b"vsix bytes and more", b"vsix"):
+            opener = Mock(return_value=FakeResponse(data))
             with self.assertRaises(persona.KitError):
-                persona.download(self.files[0], dest, lambda url, timeout: FakeResponse(data))
+                persona.ensure_kit(self.dir, self.files[:1], opener, lambda line: None)
+            opener.assert_called_once()
             self.assertEqual(list(self.dir.glob("vsix.bin*")), [])
         with self.assertRaisesRegex(persona.KitError, "https"):
             persona.download(self.files[0], dest, lambda url, timeout: FakeResponse(self.blobs["vsix"], "http://x.example/a"))
+
+    def test_transport_failure_stops_after_three_fresh_attempts(self):
+        f = self.files[0]
+        opener = Mock(side_effect=TimeoutError("timed out"))
+        with patch.object(persona.time, "sleep") as sleep, self.assertRaisesRegex(persona.KitError, "timed out"):
+            persona.ensure_kit(self.kit, [f], opener, lambda line: None)
+        self.assertEqual(opener.call_args_list, [call(f["url"], persona.DOWNLOAD_TIMEOUT)] * 3)
+        self.assertEqual(sleep.call_args_list, [call(1), call(2)])
+        self.assertEqual(list(self.kit.iterdir()), [])
+
+    def test_permanent_http_and_certificate_errors_are_not_retried(self):
+        f = self.files[0]
+        for error in (urllib.error.HTTPError(f["url"], 404, "Not Found", {}, io.BytesIO()),
+                      urllib.error.URLError(ssl.SSLCertVerificationError("untrusted certificate"))):
+            with self.subTest(error=error):
+                opener = Mock(side_effect=error)
+                with patch.object(persona.time, "sleep") as sleep, self.assertRaises(persona.KitError):
+                    persona.ensure_kit(self.kit, [f], opener, lambda line: None)
+                opener.assert_called_once()
+                sleep.assert_not_called()
+                self.assertEqual(list(self.kit.iterdir()), [])
 
     def test_a_redirect_away_from_https_is_refused_before_it_is_followed(self):
         handler = persona.HttpsOnlyRedirect()
@@ -295,6 +320,20 @@ class TestPersonaRun(Base):
         self.assertEqual(self.persona(), 1)
         self.assertIn("match=False", "\n".join(self.lines))
         self.assertEqual(self.lines[-1], "RESULT: FAIL")
+
+    def test_expired_asset_redirect_is_retried_from_original_url_then_persona_passes(self):
+        f = self.files[0]
+        (self.kit / f["name"]).unlink()
+        expired = urllib.error.HTTPError("https://objects.example/expired", 618, "jwt:expired", {}, io.BytesIO())
+        with patch.object(self, "opener", side_effect=[expired, FakeResponse(self.blobs[f["role"]])]) as opener, \
+                patch.object(persona.time, "sleep") as sleep:
+            self.assertEqual(self.persona(), 0, self.lines)
+        self.assertTrue(expired.closed)
+        self.assertEqual(opener.call_args_list, [call(f["url"], persona.DOWNLOAD_TIMEOUT)] * 2)
+        sleep.assert_called_once_with(1)
+        for n in (1, 2):
+            self.assertRegex("\n".join(self.lines), rf"(?m)^\[\d\d:\d\d:\d\d\] kit vsix\.bin: download attempt {n}/3\b")
+        self.assertEqual(self.lines[-1], "RESULT: PASS")
 
     def test_a_sandbox_that_is_not_ours_fails_plainly_within_90_seconds(self):
         self.assertEqual(self.persona(processes=lambda: {"WindowsSandboxRemoteSession.exe"}), 1)

@@ -98,7 +98,9 @@ The Workstation entry never downloads; the persona entry does.
 
 1. Fetches the sandbox kit if it is missing, from the official GitHub release assets pinned by size and SHA-256 in
    [`sandbox-kit.json`](sandbox-kit.json): the Benchmark Actor VSIX, Win32-OpenSSH and `lbabus` (self-contained, so no .NET runtime).
-   Any mismatch deletes the file and stops (fail closed); nothing is used unverified.
+   On a transient HTTP or transport error, it makes up to three attempts from the original release URL, waiting one second before
+   the second attempt and two before the third. The console timestamps each attempt. A size or hash mismatch, or a redirect away
+   from HTTPS, stops the run immediately; no unverified download is used.
 2. Creates the key `%LOCALAPPDATA%\Ecosystem\secrets\sandbox_ed25519` (empty passphrase) only if it is missing.
 3. Attaches to the open sandbox when its exchange heartbeat is alive, or starts one. A sandbox that is not ours (no heartbeat) is
    reported plainly and fails within 90 s. The kit scripts are written only when they differ; an open sandbox holds them, so if they

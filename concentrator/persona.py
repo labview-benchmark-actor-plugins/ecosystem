@@ -10,10 +10,12 @@ and stops (fail closed). Nothing third-party ships in the installer or the repos
 """
 import base64
 import hashlib
+import http.client
 import json
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import time
 import urllib.error
@@ -54,11 +56,16 @@ HEARTBEAT_POLL = 3
 READY_TIMEOUT = 300
 SSH_TIMEOUT = 300
 DOWNLOAD_TIMEOUT = 60
+DOWNLOAD_ATTEMPTS = 3
 CHUNK = 1 << 20
 
 
 class KitError(Exception):
     """The kit cannot be fetched or does not match its pins; nothing unverified is used."""
+
+
+class TransientDownloadError(KitError):
+    """A fresh request to the original release URL may succeed."""
 
 
 class PersonaError(Exception):
@@ -132,6 +139,20 @@ def default_open(url, timeout):
     return urllib.request.build_opener(HttpsOnlyRedirect).open(req, timeout=timeout)
 
 
+def _network_call(name, operation, *args):
+    try:
+        return operation(*args)
+    except urllib.error.HTTPError as e:
+        e.close()
+        transient = e.code in (408, 425, 429, 618) or 500 <= e.code < 600 or "jwt:expired" in str(e.reason).lower()
+        error = TransientDownloadError if transient else KitError
+        raise error(f"{name}: download failed: HTTP {e.code}") from None
+    except (OSError, http.client.HTTPException) as e:
+        reason = getattr(e, "reason", e)
+        error = KitError if isinstance(reason, (ssl.SSLCertVerificationError, http.client.InvalidURL)) else TransientDownloadError
+        raise error(f"{name}: download failed: {reason}") from None
+
+
 def download(entry, dest, opener=default_open, timeout=DOWNLOAD_TIMEOUT):
     """Streams the asset into dest + '.part', checks size and SHA-256, then renames. Any mismatch deletes the partial file."""
     dest = Path(dest)
@@ -140,13 +161,13 @@ def download(entry, dest, opener=default_open, timeout=DOWNLOAD_TIMEOUT):
     h, n = hashlib.sha256(), 0
     try:
         try:
-            with opener(entry["url"], timeout) as r:
+            with _network_call(name, opener, entry["url"], timeout) as r:
                 final = r.geturl() if hasattr(r, "geturl") else entry["url"]
                 if not str(final).startswith("https://"):
                     raise KitError(f"{name}: the download was redirected away from https")
                 with open(part, "wb") as f:
                     while True:
-                        chunk = r.read(CHUNK)
+                        chunk = _network_call(name, r.read, CHUNK)
                         if not chunk:
                             break
                         n += len(chunk)
@@ -154,10 +175,8 @@ def download(entry, dest, opener=default_open, timeout=DOWNLOAD_TIMEOUT):
                             raise KitError(f"{name}: more than the pinned {size} bytes")
                         h.update(chunk)
                         f.write(chunk)
-        except (urllib.error.URLError, OSError, ValueError) as e:
-            if isinstance(e, urllib.error.HTTPError):
-                e.close()
-            raise KitError(f"{name}: download failed: {getattr(e, 'reason', e)}") from None
+        except (OSError, ValueError) as e:
+            raise KitError(f"{name}: download failed: {e}") from None
         if n != size or h.hexdigest() != entry["sha256"]:
             raise KitError(f"{name}: got {n} bytes with SHA-256 {h.hexdigest()}; the pin is {size} bytes with {entry['sha256']}")
         os.replace(part, dest)
@@ -183,8 +202,16 @@ def ensure_kit(kit, files, opener=None, say=print):
             say(f"kit {name}: the cached file does not match its pin; deleted")
         if opener is None:
             return False
-        say(f"kit {name}: downloading {entry['size']} bytes from {entry['url']}")
-        download(entry, path, opener)
+        for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+            say(f"kit {name}: download attempt {attempt}/{DOWNLOAD_ATTEMPTS} ({entry['size']} bytes)")
+            try:
+                download(entry, path, opener)
+                break
+            except TransientDownloadError as e:
+                if attempt == DOWNLOAD_ATTEMPTS:
+                    raise
+                say(f"{e}; retrying in {attempt} s")
+                time.sleep(attempt)
         say(f"kit {name}: SHA-256 {entry['sha256']} verified (downloaded)")
     return True
 
