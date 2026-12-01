@@ -68,6 +68,7 @@ the installer starts no server, not even from a real install's Startup entry.
 | `persona_ollama_url` | Optional; the Ollama the persona uses (e.g. `http://<workstation>:11435`); default `workstation_owui_url`'s host with `workstation_ollama_port` |
 | `persona_model` | Optional; the persona's model (default `qwen3:8b`) |
 | `display` | `full` (default) or `public`: `public` shows the [public view](#public-view) on every surface: the page, `status.json`, the files and the command line |
+| `public_aliases` | Optional; `{"owner/repo": {"name": "...", "abstract": "..."}}`: in the public view, the repository shows as `name`, with `abstract` (optional, one line) beside it; see [private repositories](#private-repositories-in-the-public-view) |
 
 `gh` must be logged in as you (`gh auth status`); the concentrator ignores `GH_TOKEN` and `GITHUB_TOKEN`.
 
@@ -100,7 +101,8 @@ The Workstation entry never downloads; the persona entry does.
    Any mismatch deletes the file and stops (fail closed); nothing is used unverified.
 2. Creates the key `%LOCALAPPDATA%\Ecosystem\secrets\sandbox_ed25519` (empty passphrase) only if it is missing.
 3. Attaches to the open sandbox when its exchange heartbeat is alive, or starts one. A sandbox that is not ours (no heartbeat) is
-   reported plainly and fails within 90 s.
+   reported plainly and fails within 90 s. The kit scripts are written only when they differ; an open sandbox holds them, so if they
+   changed (for example after an upgrade) the run says "close the sandbox and run again; kit scripts changed" and fails.
 4. Over SSH, runs the bridge self-test and the prompt "Show the benchmark series" with `persona_model`, then compares the viewer's
    `seriesHash` with a direct `get_benchmark_series` call.
 5. Prints the sandbox IP, both receipts, the match line and `RESULT: PASS` or `RESULT: FAIL`, then waits for Enter.
@@ -149,21 +151,46 @@ The query only narrows: with `display` set to `public`, `?view=full` still shows
 
 | Section | Public view |
 |---|---|
-| members, requirements | As in the full view (names and counts) |
+| members, requirements | As in the full view (counts and states), but a private repository shows as its alias or `PRIVATE_n` (below), and its release only as `yes` or `none` |
 | billing | Only the level, no figures: `ok`, `warn` (80% of `included_credits` used) or `over` (more than `included_credits` used, or a net amount above 0) |
-| handoff | Only the Stream and State columns, without the issue or comment it comes from; links become `[link]`, addresses `[address]` and long ids `[id]` |
+| handoff | The heading "Handoff (<shown name of the handoff repository>)", without the issue number, then only the Stream and State columns, without the issue or comment it comes from; links become `[link]`, addresses `[address]` and long ids `[id]` |
 | workstation | Open WebUI, PostgreSQL and Ollama as `up`, `down` or `unknown`, with the version when up, for example `Open WebUI 0.13.4: up` |
 | laptop | Windows Sandbox, Docker Desktop, Ollama, Python and Laptop Open WebUI, in the same way |
 
 No host, address, port, unit name, ssh alias, URL or reason text from the workstation or the laptop appears; a section that could not
 be collected shows `unknown` with "details are hidden in the public view".
 
+### Private repositories in the public view
+
+Every repository the public view would print (members, requirement sources, the handoff, and any `owner/repo` of the same owners in
+a text) is shown as follows:
+
+- listed in `public_aliases`: its `name`, with its `abstract` as small text and a tooltip beside it;
+- not listed, and `gh api repos/<owner/repo> --jq .visibility` answers `public`: its own name, as in the full view;
+- not listed, and the answer is `private` or `internal`, or there is no answer (any error or timeout): `PRIVATE_1`, `PRIVATE_2`, ...
+  in configuration order, with no abstract.
+
+A masked repository's `owner/repo` and its bare name, in any case and also inside a dotted or hyphenated identifier (`Name.Data`,
+`name-v1`), become its shown name in every text, with any `#number` after them. Since a text cannot say which repository a number
+belongs to, PR, issue and comment numbers become `[number]`, long ids `[id]` and links `[link]`; open PR and issue counts stay.
+A repository of any other owner written as `owner/repo#number`, or as `owner/repo` in the handoff, is masked the same way
+unless GitHub says it is public. The view never links to a repository. The visibility answers are cached
+for an hour (a failed lookup is asked again after five minutes). The full view is unchanged. For example:
+
+```json
+"public_aliases": {
+  "example-owner/member-example": {"name": "PROJECT_EXAMPLE", "abstract": "One line that tells an audience what the project is"}
+}
+```
+
+Keep the aliases and abstracts in your local `concentrator.json` only.
+
 ## Build the installer kit
 
 From a clean checkout of the commit to release (the folder name is the first 12 hex digits of that commit):
 
 ```
-python -m concentrator.kit build --out kit-concentrator\<12-hex commit> --release-tag concentrator-v0.1.2
+python -m concentrator.kit build --out kit-concentrator\<12-hex commit> --release-tag concentrator-v0.1.3
 python -m concentrator.kit verify kit-concentrator\<12-hex commit>
 ```
 

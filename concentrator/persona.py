@@ -309,13 +309,33 @@ def lba_wsb_xml(url, kit, code, node, exchange):
     return "\n".join(base[:at] + mapped + [base[at], command] + base[at + 2:]) + "\r\n"
 
 
-def stage(kit, pub, manifest=MANIFEST):
-    """Copies the logon scripts, the manifest and the public key into the kit folder the sandbox sees."""
+def write_if_changed(path, data):
+    """Writes `path` only when its content differs; True when it wrote. A failed write leaves no staging file (write_atomic)."""
+    path = Path(path)
+    try:
+        if path.read_bytes() == data:
+            return False
+    except FileNotFoundError:
+        pass
+    config.write_atomic(path, data)
+    return True
+
+
+def stage(kit, pub, manifest=MANIFEST, running=False):
+    """Copies the logon scripts, the manifest and the public key into the kit folder the sandbox sees.
+
+    An identical file is never written. An open sandbox holds the kit files through its read-only mapping, so while one runs a
+    changed file is not replaced either: the run stops and asks for the sandbox to be closed."""
     kit = Path(kit)
-    for name in SCRIPTS:
-        config.write_atomic(kit / name, (SCRIPTS_DIR / name).read_bytes())
-    config.write_atomic(kit / "sandbox-kit.json", Path(manifest).read_bytes())
-    config.write_atomic(kit / AUTHORIZED_KEY, Path(pub).read_bytes())
+    wanted = {name: (SCRIPTS_DIR / name).read_bytes() for name in SCRIPTS}
+    wanted["sandbox-kit.json"] = Path(manifest).read_bytes()
+    wanted[AUTHORIZED_KEY] = Path(pub).read_bytes()
+    changed = [name for name, data in wanted.items() if (kit / name).is_file() and (kit / name).read_bytes() != data]
+    if running and changed:
+        raise PersonaError(f"close the sandbox and run again; kit scripts changed ({', '.join(changed)}), "
+                           "and the open sandbox holds the old ones")
+    for name, data in wanted.items():
+        write_if_changed(kit / name, data)
 
 
 def clear_exchange(exchange):
@@ -329,8 +349,9 @@ def clear_exchange(exchange):
 
 
 def prepare(cfg, cfg_path, env, *, fetch, opener=default_open, run=default_run, which=shutil.which, say=print,
-            manifest=MANIFEST):
-    """Writes the one .wsb both entries open. Returns (path, lba, reason): lba is False when the plain v0.1.1 file was written."""
+            manifest=MANIFEST, running=False):
+    """Writes the one .wsb both entries open. Returns (path, lba, reason): lba is False when the plain v0.1.1 file was written.
+    `running`: a Windows Sandbox is open, so the kit files it maps must not be replaced (see stage)."""
     url = cfg.get("workstation_owui_url")
     if not shortcuts.safe_url(url):
         raise PersonaError("workstation_owui_url must be a plain http(s) URL")
@@ -349,12 +370,12 @@ def prepare(cfg, cfg_path, env, *, fetch, opener=default_open, run=default_run, 
     if not reason and node is None:
         reason = "Node.js was not found (node on PATH, or nodejs under Program Files)"
     if reason:
-        config.write_atomic(wsb, shortcuts.wsb_xml(url).encode("utf-8"))
+        write_if_changed(wsb, shortcuts.wsb_xml(url).encode("utf-8"))
         return wsb, False, reason
     _, pub = ensure_key(config.secrets_dir(cfg_path), env, run)
-    stage(kit, pub, manifest)
+    stage(kit, pub, manifest, running)
     exchange.mkdir(parents=True, exist_ok=True)
-    config.write_atomic(wsb, lba_wsb_xml(url, kit, code, node, exchange).encode("utf-8"))
+    write_if_changed(wsb, lba_wsb_xml(url, kit, code, node, exchange).encode("utf-8"))
     return wsb, True, ""
 
 
@@ -367,9 +388,10 @@ def open_sandbox(cfg, cfg_path, env=None, *, launch=default_launch, processes=No
     """The "Workstation Open WebUI (Sandbox)" entry: never downloads; without the kit it opens the v0.1.1 sandbox."""
     env = os.environ if env is None else env
     processes = processes or (lambda: default_processes(env))
-    wsb, lba, reason = prepare(cfg, cfg_path, env, fetch=False, run=run, which=which, say=say, manifest=manifest)
+    running = sandbox_open(processes)
+    wsb, lba, reason = prepare(cfg, cfg_path, env, fetch=False, run=run, which=which, say=say, manifest=manifest, running=running)
     say(f"wrote {wsb} ({'with the LBA kit' if lba else 'Open WebUI only: ' + reason})")
-    if lba and not sandbox_open(processes):
+    if lba and not running:
         clear_exchange(config.sandbox_exchange_dir(cfg_path))
     launch([sandbox_exe(env), str(wsb)])
     return 0
@@ -490,12 +512,14 @@ def run_persona(cfg, cfg_path, env=None, *, opener=default_open, run=default_run
     say(f"Benchmark Actor Persona (Sandbox), concentrator {__version__}")
     try:
         ollama, model = persona_settings(cfg)
-        wsb, lba, reason = prepare(cfg, cfg_path, env, fetch=True, opener=opener, run=run, which=which, say=say, manifest=manifest)
+        running = sandbox_open(processes)
+        wsb, lba, reason = prepare(cfg, cfg_path, env, fetch=True, opener=opener, run=run, which=which, say=say, manifest=manifest,
+                                   running=running)
         if not lba:
             raise PersonaError(reason)
         exchange = config.sandbox_exchange_dir(cfg_path)
         started = clock()
-        if sandbox_open(processes):
+        if running:
             say("a Windows Sandbox is already open; checking that it is ours (heartbeat)")
             if not heartbeat(exchange, clock, sleep):
                 raise PersonaError("a Windows Sandbox is open that this entry did not start (no heartbeat from it). "
@@ -510,7 +534,7 @@ def run_persona(cfg, cfg_path, env=None, *, opener=default_open, run=default_run
         deadline = clock() + READY_TIMEOUT
         ip, host_key = wait_ready(exchange, deadline, clock, sleep, processes, started)
         known = exchange / KNOWN_HOSTS
-        config.write_atomic(known, f"{ip} {host_key}\n".encode("ascii"))
+        write_if_changed(known, f"{ip} {host_key}\n".encode("ascii"))
         key = config.secrets_dir(cfg_path) / KEY_NAME
         argv = ssh_argv(env, key, known, ip)
         say(f"sandbox IP: {ip}")

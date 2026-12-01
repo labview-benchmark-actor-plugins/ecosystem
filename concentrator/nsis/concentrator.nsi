@@ -4,7 +4,7 @@
 Unicode true
 RequestExecutionLevel user
 !ifndef VERSION
-  !define VERSION "0.1.2"
+  !define VERSION "0.1.3"
 !endif
 !ifdef OUTFILE
   OutFile "${OUTFILE}"
@@ -60,6 +60,7 @@ Section "Install"
   File "${PKG}\cli.py"
   File "${PKG}\collectors.py"
   File "${PKG}\config.py"
+  File "${PKG}\masking.py"
   File "${PKG}\render.py"
   File "${PKG}\persona.py"
   File "${PKG}\server.py"

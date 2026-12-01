@@ -15,7 +15,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest.mock import patch
 
-from concentrator import __version__, cli, config, kit, render, server, shortcuts
+from concentrator import __version__, cli, collectors, config, kit, masking, render, server, shortcuts
 
 ROOT = Path(__file__).resolve().parents[1]
 PKG = ROOT / "concentrator"
@@ -138,8 +138,8 @@ class TestServerViews(unittest.TestCase):
         "billing": {"state": "ok", "period": "2026-12", "items": 1, "credits": 10, "gross": 0.4, "net": 0.0,
                     "included_credits": 300, "credits_left": 290}}}
 
-    def start(self, display):
-        srv = server.make_server(0, server.StatusCache(lambda: self.FULL), [ORIGIN], TOKEN, display)
+    def start(self, display, mask=None):
+        srv = server.make_server(0, server.StatusCache(lambda: self.FULL), [ORIGIN], TOKEN, display, mask)
         thread = threading.Thread(target=srv.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(thread.join, 5)
@@ -167,6 +167,20 @@ class TestServerViews(unittest.TestCase):
         self.assertNotIn("credits", page)
         self.assertNotIn("o/c#372", page)
         self.assertEqual(json.loads(self.get(port, "/openapi.json"))["paths"]["/status.json"]["get"]["operationId"], "getEcosystemStatus")
+
+    def test_the_public_query_masks_a_private_repository(self):
+        def run(argv, timeout):
+            if argv[2] == "repos/o/c":
+                return 0, "private\n", ""
+            raise collectors.ToolError("unexpected")
+
+        aliases = {"public_aliases": {"o/c": {"name": "PROJECT_9", "abstract": "Example abstract"}}}
+        for cfg in ({"handoff": {"repo": "o/c"}}, aliases):
+            port = self.start("full", masking.RepoMask(cfg, masking.Visibility(run)))
+            shown = self.get(port, "/status.json?view=public") + self.get(port, "/?view=public")
+            self.assertNotIn("o/c", shown)
+            self.assertIn("PROJECT_9" if cfg is aliases else "PRIVATE_1", shown)
+            self.assertIn("o/c#372", self.get(port, "/status.json"))
 
     def test_a_public_display_stays_public(self):
         port = self.start("public")

@@ -2,6 +2,7 @@
 import copy
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
 
@@ -23,10 +24,12 @@ DEFAULTS = {
     "requirement_sources": [],
     "serve_port": DEFAULT_PORT,
     "display": "full",
+    "public_aliases": {},
     "persona_ollama_url": "",
     "persona_model": "qwen3:8b",
 }
 DISPLAYS = ("full", "public")
+ALIAS_REPO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+$")
 SANDBOX_KIT_NAME = "sandbox-kit"
 SANDBOX_EXCHANGE_NAME = "sandbox-exchange"
 SECRETS_NAME = "secrets"
@@ -114,4 +117,18 @@ def load(path):
         raise ConfigError("owui_origins must be a list of origins such as \"https://chat.example\"")
     if cfg["display"] not in DISPLAYS:
         raise ConfigError("display must be \"full\" or \"public\"")
+    check_aliases(cfg["public_aliases"])
     return cfg, ""
+
+
+def check_aliases(aliases):
+    """public_aliases: {"owner/repo": {"name": "PROJECT_0", "abstract": "one line"}}; the abstract is optional."""
+    if not isinstance(aliases, dict):
+        raise ConfigError('public_aliases must be an object such as {"owner/repo": {"name": "PROJECT_0", "abstract": "..."}}')
+    for repo, entry in aliases.items():
+        if not ALIAS_REPO.match(repo):
+            raise ConfigError(f"public_aliases: {repo!r} is not an owner/repo name")
+        if not isinstance(entry, dict) or not isinstance(entry.get("name"), str) or not entry["name"].strip():
+            raise ConfigError(f"public_aliases: {repo!r} needs a non-empty \"name\"")
+        if not isinstance(entry.get("abstract", ""), str):
+            raise ConfigError(f"public_aliases: the abstract of {repo!r} must be text")

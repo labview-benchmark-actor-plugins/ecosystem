@@ -5,7 +5,7 @@ import os
 import sys
 from pathlib import Path
 
-from concentrator import __version__, collectors, config, persona, render, server, shortcuts
+from concentrator import __version__, collectors, config, masking, persona, render, server, shortcuts
 
 
 def _print(text, out):
@@ -23,8 +23,8 @@ def collect(cfg, note, collect_all=collectors.collect_all):
     return doc
 
 
-def cmd_status(args, cfg, note, path, out, collect_all):
-    doc = render.for_display(collect(cfg, note, collect_all), cfg["display"])
+def cmd_status(args, cfg, note, path, out, collect_all, visibility):
+    doc = render.for_display(collect(cfg, note, collect_all), cfg["display"], masking.RepoMask(cfg, visibility))
     page = render.page(doc)
     folder = collectors.write_files(doc, page, config.status_dir(path))
     if args.html:
@@ -36,20 +36,21 @@ def cmd_status(args, cfg, note, path, out, collect_all):
     return 0
 
 
-def cmd_serve(args, cfg, note, path, out, collect_all):
+def cmd_serve(args, cfg, note, path, out, collect_all, visibility):
     port = args.port or cfg["serve_port"]
     folder = config.status_dir(path)
     display = cfg["display"]
+    mask = masking.RepoMask(cfg, visibility)
 
     def write(doc):
-        shown = render.for_display(doc, display)
+        shown = render.for_display(doc, display, mask)
         collectors.write_files(shown, render.page(shown), folder)
 
     cache = server.StatusCache(lambda: collect(cfg, note, collect_all), on_collect=write)
     # The working folder of a process cannot be removed, so the server leaves the install folder an uninstall removes.
     folder.parent.mkdir(parents=True, exist_ok=True)
     os.chdir(folder.parent)
-    return server.serve(port, cache, cfg["owui_origins"], out, config.server_state(path), display)
+    return server.serve(port, cache, cfg["owui_origins"], out, config.server_state(path), display, mask)
 
 
 def cmd_stop(path, out):
@@ -127,7 +128,7 @@ def parser():
 
 
 def main(argv=None, out=None, collect_all=collectors.collect_all, ps=shortcuts.default_ps, sandbox=persona.open_sandbox,
-         run_persona=persona.run_persona, pause=input):
+         run_persona=persona.run_persona, pause=input, visibility=None):
     out = out if out is not None else sys.stdout
     if hasattr(out, "reconfigure"):
         try:
@@ -146,10 +147,11 @@ def main(argv=None, out=None, collect_all=collectors.collect_all, ps=shortcuts.d
         else:
             _print(f"ConfigError: {e}\n", sys.stderr)
             return 2
+    visibility = visibility or masking.Visibility()
     if args.cmd == "status":
-        return cmd_status(args, cfg, note, path, out, collect_all)
+        return cmd_status(args, cfg, note, path, out, collect_all, visibility)
     if args.cmd == "serve":
-        return cmd_serve(args, cfg, note, path, out, collect_all)
+        return cmd_serve(args, cfg, note, path, out, collect_all, visibility)
     if args.cmd == "sandbox":
         return cmd_sandbox(cfg, path, out, sandbox)
     if args.cmd == "persona":
