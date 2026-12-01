@@ -1,0 +1,102 @@
+# Ecosystem concentrator
+
+The concentrator gathers the ecosystem's status on the operator's laptop and shows it in one place (ecosystem-control#491). It is
+laptop-only and metadata-only: it reads CI conclusions, release tags, counts, handoff rows, billing totals and health checks, keeps them
+on the laptop, and serves them on `127.0.0.1` only. It needs CPython 3.14 on `PATH` (`python`) and the standard library; nothing else is
+installed.
+
+| Command | What it does |
+|---|---|
+| `ecosystem-status.cmd status [--json] [--html PATH]` | Collects the status, prints a short summary (or the JSON), writes `status.json` and `status.html` |
+| `ecosystem-status.cmd serve [--port N]` | Serves `/` (the page, reloads every 60 s), `/status.json` and `/openapi.json` on `127.0.0.1`; recollects at most once per 60 s |
+| `ecosystem-status.cmd stop` | Stops the server this configuration started (recorded with a random stop token in `status\server.json`); no other process is touched |
+| `ecosystem-status.cmd shortcuts [--remove]` | Writes (or removes) the Start Menu and Startup entries from the configuration |
+
+From a checkout, `python -m concentrator <command>` does the same.
+
+## Install, update and uninstall
+
+The installer is per user: it never asks for administrator rights and writes only into your profile and `HKCU`.
+
+1. Write the configuration first (next section), so the installer can create the entries from it.
+2. Run `concentrator-installer.exe`. It installs into `%LOCALAPPDATA%\Programs\EcosystemConcentrator`, registers the uninstaller under
+   *Installed apps*, runs `shortcuts` and starts the server. A silent install is `concentrator-installer.exe /S`; `/D=<folder>` (last
+   argument, no quotes) picks another folder.
+3. To update, run a newer installer over the old one: it stops the running server, replaces every file, rewrites the entries (which is
+   how the laptop Open WebUI entry point follows the configuration) and starts the server again.
+4. To uninstall, use *Installed apps* or `uninstall.exe /S` in the install folder. It stops the server, then removes the program, the
+   entries, the generated `.wsb` and the status files. Your `concentrator.json` stays.
+
+The Start Menu folder *Ecosystem* gets:
+
+| Entry | Opens |
+|---|---|
+| Ecosystem Status | `http://127.0.0.1:<serve_port>/` |
+| Workstation Open WebUI (Sandbox) | Windows Sandbox with the generated `workstation-owui.wsb`: networking on, no mapped folder, vGPU, clipboard, printer, audio and video input off, protected client, 4096 MB; Edge opens `workstation_owui_url` |
+| Laptop Open WebUI | `thirdparty_owui_url` |
+
+The Startup folder gets *Ecosystem Concentrator*, which runs `serve` hidden (`pythonw`) at logon. There is no scheduled task. An entry
+whose URL is missing from the configuration is skipped and an older copy of it is removed.
+
+## Configuration
+
+The configuration is `%LOCALAPPDATA%\Ecosystem\concentrator.json`. It holds your private host names, so it is never committed and the
+uninstaller keeps it. Start from [`concentrator.example.json`](concentrator.example.json). The environment variable
+`ECOSYSTEM_CONCENTRATOR_CONFIG` points to another file; the status files and the `.wsb` are then written beside that file.
+
+| Key | Meaning |
+|---|---|
+| `workstation_ssh_alias` | The `ssh` host alias of the workstation (from your `~/.ssh/config`); key login only (`BatchMode=yes`) |
+| `workstation_owui_url` | The workstation's Open WebUI, opened in Windows Sandbox and checked at `/api/version` |
+| `workstation_owui_unit` | Optional; the Open WebUI systemd unit (default `open-webui.service`) |
+| `workstation_ollama_port` | Optional; Ollama's port on the workstation's loopback (default 11434) |
+| `thirdparty_owui_url` | The laptop's Open WebUI entry point |
+| `owui_origins` | The Open WebUI origins (scheme, host, port) whose pages may call this server; no other origin gets CORS headers |
+| `members` | `owner/repo` list: last default-branch workflow run, latest release, open PR and issue counts |
+| `handoff` | `{repo, issue, comment_id, first_column}`: the handoff table (first column and a trimmed status) |
+| `billing` | `{user, included_credits}`: this month's Copilot usage (credits, gross, net) and the credits left |
+| `requirement_sources` | `[{repo, path}]`: requirement files whose rows are counted by status |
+| `serve_port` | The local port, 1024–65535 (default 8765) |
+
+`gh` must be logged in as you (`gh auth status`); the concentrator ignores `GH_TOKEN` and `GITHUB_TOKEN`.
+
+## Open WebUI tool
+
+Open WebUI calls a *user* tool server from your browser, so it reaches this laptop's `127.0.0.1`:
+
+1. Make sure `serve` runs (open *Ecosystem Status*) and that the Open WebUI origin, such as `https://chat.example`, is in `owui_origins`.
+2. In Open WebUI open **Settings → Tools**, add a tool server with the URL `http://127.0.0.1:<serve_port>/openapi.json` (for example
+   `http://127.0.0.1:8765/openapi.json`) and no authentication, and save.
+3. In a chat, enable the tool; the model can call `getEcosystemStatus`.
+
+The workstation's Open WebUI runs inside Windows Sandbox, which cannot reach the laptop's loopback, so add the tool in the laptop Open
+WebUI.
+
+## What is collected
+
+Each collector has a timeout. A failure shows `unknown` with a one-line reason and never stops the others. Times are the laptop's local
+time.
+
+- **members**: `gh api` with your login.
+- **handoff**: the issue body or comment of `handoff`.
+- **billing**: `gh api /users/<user>/settings/billing/usage?year=Y&month=M`, products matching `copilot`.
+- **workstation**: one `ssh -o BatchMode=yes -o ConnectTimeout=8 <alias>` with read-only commands (`systemctl is-active` of Open WebUI,
+  `systemctl list-units 'postgresql*'`, Ollama's version over the workstation's loopback, `df -h /`), and an HTTP GET of
+  `<workstation_owui_url>/api/version` from the laptop. It never writes, restarts or connects to PostgreSQL.
+- **laptop**: Windows Sandbox present, `docker desktop status` (never starts Docker Desktop), Ollama at `127.0.0.1:11434`, Python's
+  version, and whether `thirdparty_owui_url` answers.
+- **requirements**: each file through `gh api repos/<repo>/contents/<path>`; rows whose status starts with Verified, Partial, Planned,
+  Implemented or specified.
+
+## Build the installer kit
+
+From a clean checkout of the commit to release (the folder name is the first 12 hex digits of that commit):
+
+```
+python -m concentrator.kit build --out kit-concentrator\<12-hex commit> --release-tag concentrator-v0.1.0
+python -m concentrator.kit verify kit-concentrator\<12-hex commit>
+```
+
+It downloads the NSIS 3.10 zip pinned in `installer/pins.json`, checks its sha256, compiles `nsis/concentrator.nsi` with the pinned
+defines, script commands and flags, and writes `concentrator-installer.exe` and `SHA256SUMS`. It installs nothing. A release attaches
+both files to the tag `concentrator-vX.Y.Z`.
