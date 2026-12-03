@@ -32,7 +32,8 @@ checks pass. Failed claims get exactly one feedback round, and the run reports i
 Copilot billing, workstation and laptop health, and requirement counts. It serves them on `127.0.0.1` as a page and as
 an Open WebUI user tool server, and writes the Start Menu entries, including a Windows Sandbox session to the
 workstation's Open WebUI. Its per-user installer, `concentrator-installer.exe`, is released under the tag series
-`concentrator-vX.Y.Z` (SyRS section 10). [`concentrator/README.md`](concentrator/README.md) has the details.
+`concentrator-vX.Y.Z` (SyRS section 10). The installer's partner choice (`/S /PARTNER` when silent) installs only the
+pinned LabVIEW Benchmark Actor into VS Code. [`concentrator/README.md`](concentrator/README.md) has the details.
 
 ## Get the installer
 
@@ -85,9 +86,9 @@ a checkout:
 python3 -m unittest discover -s tests -t . -v
 ```
 
-The tests under `tests/test_installer_guest_*.py` and `tests/test_build_windows_task.py` run PowerShell scripts and
-are skipped when `pwsh` is not on `PATH`. The 19 tests that run `makensis` are skipped when it is not on
-`PATH`.
+The tests under `tests/test_installer_guest_*.py` and `tests/test_build_windows_task.py`, and the script tests of
+`tests/test_concentrator_partner.py`, run PowerShell scripts and are skipped when `pwsh` is not on `PATH`. The 19 tests
+that run `makensis` are skipped when it is not on `PATH`.
 
 CI (`.github/workflows/ci.yml`, check `unit tests`) runs the same command on a runner without `makensis`, so those 19
 are skipped there. It then runs `python3 -m installer.footprint check`, `python3 -m installer.schema check` and
