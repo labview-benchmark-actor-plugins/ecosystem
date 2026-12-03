@@ -76,13 +76,24 @@ jobs:
           python-version-file: .python-version
       - name: The interpreter is the pinned patch version
         run: test "$(python3 --version)" = "Python $(cat .python-version)"
+      # The author's permission on this repository (admin, write, read or none) comes from GitHub, not from the event,
+      # whose author association hides a private membership of the organization that may own a fork. A failed read
+      # gives none, so the author counts as a partner.
+      - name: The author's permission on this repository
+        id: permission
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          permission=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$PR_AUTHOR/permission" --jq .permission) || permission=none
+          echo "permission=$permission" >> "$GITHUB_OUTPUT"
       # The event's fields reach the script only through env, never inside the run line.
       - name: The partner files check (PARTNERS.md)
         env:
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           PR_AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
-          PR_AUTHOR_ASSOCIATION: ${{ github.event.pull_request.author_association }}
+          PR_AUTHOR_PERMISSION: ${{ steps.permission.outputs.permission }}
           REPO_OWNER: ${{ github.repository_owner }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python3 tools/partner_check.py --author "$PR_AUTHOR" --author-type "$PR_AUTHOR_TYPE" --author-association "$PR_AUTHOR_ASSOCIATION" --owner "$REPO_OWNER" --base "$BASE_SHA" --head "$HEAD_SHA"
+        run: python3 tools/partner_check.py --author "$PR_AUTHOR" --author-type "$PR_AUTHOR_TYPE" --author-permission "$PR_AUTHOR_PERMISSION" --owner "$REPO_OWNER" --base "$BASE_SHA" --head "$HEAD_SHA"

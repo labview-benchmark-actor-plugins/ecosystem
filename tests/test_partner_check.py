@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE = (ROOT / "partners" / "_template" / "intake.md").read_bytes()
 WORKFLOW = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
 OWNER, PARTNER = "svelderrainruiz", "suresh06-lv"
-MEMBER = "a member of the organization that owns the repository"
+ADMIN = "an administrator of the repository"
 FOLDER = f"partners/{PARTNER}/"
 requires_git = unittest.skipUnless(shutil.which("git"), "needs git")
 
@@ -136,10 +136,10 @@ class TestPullRequest(unittest.TestCase):
     def head(self, **change):
         return self.repo.commit(self.base, **change)
 
-    def check(self, head, author=PARTNER, author_type="User", base=None, association="NONE"):
-        """association None leaves out --author-association."""
+    def check(self, head, author=PARTNER, author_type="User", base=None, permission="none"):
+        """permission None leaves out --author-permission."""
         out = io.StringIO()
-        flag = [] if association is None else ["--author-association", association]
+        flag = [] if permission is None else ["--author-permission", permission]
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             code = pc.main(["--author", author, "--author-type", author_type, *flag, "--owner", OWNER,
                             "--base", base or self.base, "--head", head, "--repo", str(self.repo.path)])
@@ -163,24 +163,23 @@ class TestPullRequest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("no finding: 4 commits, 5 changed paths, 4 of them under partners/ scanned", out)
 
-    def test_the_owner_members_and_bots_may_change_any_path(self):
+    def test_the_owner_administrators_and_bots_may_change_any_path(self):
         head = self.head(files={"README.md": "see https" + "://example.org\n", "partners/_template/intake.md": TEMPLATE + b"\n"},
                          remove=["partners/other-lv/intake.md"])
-        for author, author_type, association, role in (
-                (OWNER, "User", "OWNER", "the repository owner"), ("SVelderrainRuiz", "User", "NONE", "the repository owner"),
-                ("lv-maintainer", "User", "MEMBER", MEMBER), ("lv-org-owner", "User", "OWNER", MEMBER),
-                ("dependabot[bot]", "Bot", "NONE", "a bot"), ("Copilot", "Bot", "CONTRIBUTOR", "a bot")):
-            with self.subTest(author=author, association=association):
-                code, out = self.check(head, author, author_type, association=association)
+        for author, author_type, permission, role in (
+                (OWNER, "User", "admin", "the repository owner"), ("SVelderrainRuiz", "User", "none", "the repository owner"),
+                ("lv-maintainer", "User", "admin", ADMIN),
+                ("dependabot[bot]", "Bot", "none", "a bot"), ("Copilot", "Bot", "read", "a bot")):
+            with self.subTest(author=author, permission=permission):
+                code, out = self.check(head, author, author_type, permission=permission)
                 self.assertEqual(code, 0, out)
                 self.assertIn(f'author "{author}": {role}', out)
 
-    def test_an_outside_collaborator_a_contributor_or_no_association_is_a_partner(self):
+    def test_a_writer_a_reader_or_no_permission_is_a_partner(self):
         head = self.head(files={"docs/notes.md": "x\n"})
-        for association in ("COLLABORATOR", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER", "MANNEQUIN", "NONE",
-                            None):
-            with self.subTest(association=association):
-                code, out = self.check(head, association=association)
+        for permission in ("write", "read", "none", None):
+            with self.subTest(permission=permission):
+                code, out = self.check(head, permission=permission)
                 self.assertEqual(code, 1, out)
                 self.assertIn(f'author "{PARTNER}": a partner', out)
                 self.assertIn('"docs/notes.md": added outside partners/suresh06-lv/', out)
@@ -354,11 +353,11 @@ class TestContent(unittest.TestCase):
 
 class TestUsage(unittest.TestCase):
     def test_a_bad_argument_exits_2(self):
-        good = ["--author", PARTNER, "--author-type", "User", "--author-association", "NONE", "--owner", OWNER,
+        good = ["--author", PARTNER, "--author-type", "User", "--author-permission", "none", "--owner", OWNER,
                 "--base", "a" * 40, "--head", "b" * 40]
         for flag, value in (("--base", "abc123"), ("--head", "B" * 40), ("--owner", "bad owner"), ("--author", "bad login!"),
-                            ("--author-association", "member"), ("--author-association", "ADMIN"),
-                            ("--author-association", "")):
+                            ("--author-permission", "Admin"), ("--author-permission", "maintain"),
+                            ("--author-permission", "")):
             argv = good.copy()
             argv[argv.index(flag) + 1] = value
             with self.subTest(flag=flag, value=value):
@@ -383,38 +382,86 @@ def run_blocks(text):
     return blocks
 
 
+def job_text(name):
+    """The text of a job of the workflow, from its key to the next job."""
+    lines = WORKFLOW.splitlines()
+    start = lines.index(f"  {name}:")
+    end = next((i for i in range(start + 1, len(lines)) if re.match(r" ?\S", lines[i])), len(lines))
+    return "\n".join(lines[start:end]) + "\n"
+
+
+def step(job, name):
+    """The text of the job's step with this name, up to the next step."""
+    return next(part for part in re.split(r"(?m)^ {6}- ", job) if part.startswith(f"name: {name}\n"))
+
+
+def step_env(text):
+    return dict(re.findall(r"^ {10}([A-Z_]+): (.+)$", text, re.M))
+
+
 class TestWorkflow(unittest.TestCase):
+    PERMISSION = "The author's permission on this repository"
+    CHECK = "The partner files check (PARTNERS.md)"
+
+    def setUp(self):
+        self.job = job_text("partner-files")
+
     def test_no_run_block_holds_an_expression(self):
         blocks = run_blocks(WORKFLOW)
         self.assertGreater(len(blocks), 5)
         for block in blocks:
             self.assertNotIn("${{", block)
 
-    @requires_git
-    @unittest.skipUnless(shutil.which("bash"), "needs bash")
-    def test_the_job_passes_the_event_through_env_to_the_check(self):
-        lines = WORKFLOW.splitlines()
-        start = lines.index("  partner-files:")
-        end = next((i for i in range(start + 1, len(lines)) if re.match(r" ?\S", lines[i])), len(lines))
-        job = "\n".join(lines[start:end]) + "\n"
-        for line in ("    name: partner files\n", "    if: github.event_name == 'pull_request'\n", "          fetch-depth: 0\n"):
-            self.assertIn(line, job)
-        self.assertEqual(dict(re.findall(r"^ {10}([A-Z_]+): (.+)$", job, re.M)), {
+    def test_the_job_reads_the_authors_permission_and_passes_the_event_through_env(self):
+        for line in ("    name: partner files\n", "    if: github.event_name == 'pull_request'\n", "          fetch-depth: 0\n",
+                     "        id: permission\n"):
+            self.assertIn(line, self.job)
+        self.assertEqual(step_env(step(self.job, self.PERMISSION)), {
+            "GH_TOKEN": "${{ github.token }}",
+            "PR_AUTHOR": "${{ github.event.pull_request.user.login }}",
+        })
+        self.assertEqual(step_env(step(self.job, self.CHECK)), {
             "PR_AUTHOR": "${{ github.event.pull_request.user.login }}",
             "PR_AUTHOR_TYPE": "${{ github.event.pull_request.user.type }}",
-            "PR_AUTHOR_ASSOCIATION": "${{ github.event.pull_request.author_association }}",
+            "PR_AUTHOR_PERMISSION": "${{ steps.permission.outputs.permission }}",
             "REPO_OWNER": "${{ github.repository_owner }}",
             "BASE_SHA": "${{ github.event.pull_request.base.sha }}",
             "HEAD_SHA": "${{ github.event.pull_request.head.sha }}",
         })
-        run = re.search(r"^ {8}run: python3 (tools/partner_check\.py .+)$", job, re.M)[1]
+
+    @unittest.skipUnless(shutil.which("bash"), "needs bash")
+    def test_the_permission_step_writes_githubs_answer_and_none_when_the_read_fails(self):
+        (query,) = run_blocks(step(self.job, self.PERMISSION))
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        stub = Path(tmp.name)
+        # A stand-in for the GitHub CLI: it answers for one login and fails as on a GitHub error for any other.
+        (stub / "gh").write_text('#!/bin/sh\n'
+                                 'if [ "$*" = "api repos/o/r/collaborators/lv-maintainer/permission --jq .permission" ]; then\n'
+                                 '  echo admin; exit 0\n'
+                                 'fi\n'
+                                 'echo "gh: Not Found (HTTP 404)" >&2; exit 1\n')
+        (stub / "gh").chmod(0o755)
+        for author, expected in (("lv-maintainer", "admin"), (PARTNER, "none")):
+            with self.subTest(author=author):
+                output = stub / f"output-{author}"
+                r = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", query], capture_output=True, text=True,
+                                   env={**os.environ, "PATH": f"{stub}{os.pathsep}{os.environ['PATH']}",
+                                        "GITHUB_REPOSITORY": "o/r", "PR_AUTHOR": author, "GITHUB_OUTPUT": str(output)})
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(output.read_text(), f"permission={expected}\n")
+
+    @requires_git
+    @unittest.skipUnless(shutil.which("bash"), "needs bash")
+    def test_the_check_step_passes_the_event_and_the_permission_to_the_check(self):
+        run = re.search(r"^ {8}run: python3 (tools/partner_check\.py .+)$", step(self.job, self.CHECK), re.M)[1]
         repo = temp_repo(self)
         base = repo.commit(files={"README.md": "x\n"})
-        for author, association, files, expected, role in (
-                (PARTNER, "CONTRIBUTOR", {FOLDER + "intake.md": INTAKE}, 0, "a partner"),
-                (PARTNER, "CONTRIBUTOR", {"docs/x.md": "x\n"}, 1, "a partner"),
-                ("lv-maintainer", "MEMBER", {"docs/x.md": "x\n"}, 0, MEMBER)):
-            event = {"PR_AUTHOR": author, "PR_AUTHOR_TYPE": "User", "PR_AUTHOR_ASSOCIATION": association, "REPO_OWNER": OWNER,
+        for author, permission, files, expected, role in (
+                (PARTNER, "read", {FOLDER + "intake.md": INTAKE}, 0, "a partner"),
+                (PARTNER, "write", {"docs/x.md": "x\n"}, 1, "a partner"),
+                ("lv-maintainer", "admin", {"docs/x.md": "x\n"}, 0, ADMIN)):
+            event = {"PR_AUTHOR": author, "PR_AUTHOR_TYPE": "User", "PR_AUTHOR_PERMISSION": permission, "REPO_OWNER": OWNER,
                      "BASE_SHA": base, "HEAD_SHA": repo.commit(base, files=files)}
             r = subprocess.run(["bash", "-e", "-c", f"{shlex.quote(sys.executable)} {run}"], cwd=ROOT, capture_output=True,
                                text=True, env={**os.environ, **event, "GIT_DIR": str(repo.path / ".git")})
