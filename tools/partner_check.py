@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
 """The `partner files` check of a pull request (PARTNERS.md; SyRS SYS-REQ-064 and SYS-REQ-065).
 
-  python3 tools/partner_check.py --author LOGIN --author-type TYPE --owner OWNER --base SHA --head SHA [--repo DIR]
+  python3 tools/partner_check.py --author LOGIN --author-type TYPE [--author-association ASSOCIATION] --owner OWNER
+                                 --base SHA --head SHA [--repo DIR]
 
 The check compares each commit of the pull request, `git rev-list --parents --reverse BASE..HEAD`, with its parent
 rather than only looking at the pull request's total change: a merge keeps every commit in the history, so a value that
 one commit adds and a later commit removes is still a finding. A merge commit or a commit with no parent is a finding
 and is not scanned; its author rebases the branch on the base branch instead.
 
-A partner is an author who is neither the repository owner nor a bot. Each commit of a partner's pull request may only
-add, change or delete regular files under partners/<login>/, the login compared case-insensitively. Every file that a
-commit of a pull request of any author adds or changes under partners/ must hold no URL, token, private key, e-mail
-address or IPv4 or IPv6 address. Files are read as Latin-1, so binary files such as a DETT trace are scanned too, and
-also as UTF-16 when they start with a UTF-16 byte-order mark; each blob is read and scanned once, however many commits
-hold it. A finding starts with the commit's short SHA and names the file, the line and the kind, never the matched
-text.
+A partner is an author who is not the repository owner, not a member of the organization that owns the repository (the
+pull request's author association OWNER or MEMBER: a fork may belong to an organization) and not a bot; an outside
+collaborator is a partner. Each commit of a partner's pull request may only add, change or delete regular files under
+partners/<login>/, the login compared case-insensitively. Every file that a commit of a pull request of any author adds
+or changes under partners/ must hold no URL, token, private key, e-mail address or IPv4 or IPv6 address. Files are read
+as Latin-1, so binary files such as a DETT trace are scanned too, and also as UTF-16 when they start with a UTF-16
+byte-order mark; each blob is read and scanned once, however many commits hold it. A finding starts with the commit's
+short SHA and names the file, the line and the kind, never the matched text.
 
 Exit 0 when there is no finding, 1 on a finding, 2 on a usage or git error.
 """
@@ -29,6 +31,10 @@ from collections import namedtuple
 
 SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 LOGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}")
+# GitHub's author_association values; OWNER and MEMBER are the repository owner and the owning organization's members.
+ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER", "MANNEQUIN",
+                "NONE")
+MAINTAINERS = ("OWNER", "MEMBER")
 RAW = re.compile(rb":[0-7]{6} (?P<mode>[0-7]{6}) [0-9a-f]+ (?P<blob>[0-9a-f]+) (?P<status>[A-Z])[0-9]*")
 REGULAR, SYMLINK, SUBMODULE = ("100644", "100755"), "120000", "160000"
 STATUS = {"A": "added", "D": "deleted", "T": "type changed"}
@@ -220,6 +226,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="The partner files check of a pull request (PARTNERS.md).")
     parser.add_argument("--author", required=True, help="the pull request author's login")
     parser.add_argument("--author-type", required=True, help="the author's account type: User, Bot or Organization")
+    parser.add_argument("--author-association", default="NONE", choices=ASSOCIATIONS,
+                        help="the pull request's author association (default NONE); OWNER and MEMBER are not partners")
     parser.add_argument("--owner", required=True, help="the repository owner's login")
     parser.add_argument("--base", required=True, help="the base commit's full SHA")
     parser.add_argument("--head", required=True, help="the head commit's full SHA")
@@ -231,14 +239,16 @@ def main(argv=None):
     if not LOGIN.fullmatch(args.owner):
         parser.error("--owner is not a GitHub login")
     owner = args.author.lower() == args.owner.lower()
-    bot = not owner and args.author_type == "Bot"
+    member = not owner and args.author_association in MAINTAINERS
+    bot = not (owner or member) and args.author_type == "Bot"
     if not (owner or bot or LOGIN.fullmatch(args.author)):
         parser.error("--author is not a GitHub login")
-    role = "the repository owner" if owner else "a bot" if bot else "a partner"
+    role = ("the repository owner" if owner else "a member of the organization that owns the repository" if member
+            else "a bot" if bot else "a partner")
     print(f"author {json.dumps(args.author)}: {role}")
     try:
         lines, count, n, paths, scanned = check_commits(args.repo, args.base, args.head,
-                                                        None if owner or bot else args.author)
+                                                        None if owner or member or bot else args.author)
     except GitError as e:
         print(f"partner files: {e}", file=sys.stderr)
         return 2

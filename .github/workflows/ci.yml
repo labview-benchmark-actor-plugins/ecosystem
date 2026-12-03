@@ -81,7 +81,8 @@ jobs:
         env:
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           PR_AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
+          PR_AUTHOR_ASSOCIATION: ${{ github.event.pull_request.author_association }}
           REPO_OWNER: ${{ github.repository_owner }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python3 tools/partner_check.py --author "$PR_AUTHOR" --author-type "$PR_AUTHOR_TYPE" --owner "$REPO_OWNER" --base "$BASE_SHA" --head "$HEAD_SHA"
+        run: python3 tools/partner_check.py --author "$PR_AUTHOR" --author-type "$PR_AUTHOR_TYPE" --author-association "$PR_AUTHOR_ASSOCIATION" --owner "$REPO_OWNER" --base "$BASE_SHA" --head "$HEAD_SHA"

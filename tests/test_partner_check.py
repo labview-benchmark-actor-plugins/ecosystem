@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE = (ROOT / "partners" / "_template" / "intake.md").read_bytes()
 WORKFLOW = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
 OWNER, PARTNER = "svelderrainruiz", "suresh06-lv"
+MEMBER = "a member of the organization that owns the repository"
 FOLDER = f"partners/{PARTNER}/"
 requires_git = unittest.skipUnless(shutil.which("git"), "needs git")
 
@@ -135,10 +136,12 @@ class TestPullRequest(unittest.TestCase):
     def head(self, **change):
         return self.repo.commit(self.base, **change)
 
-    def check(self, head, author=PARTNER, author_type="User", base=None):
+    def check(self, head, author=PARTNER, author_type="User", base=None, association="NONE"):
+        """association None leaves out --author-association."""
         out = io.StringIO()
+        flag = [] if association is None else ["--author-association", association]
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-            code = pc.main(["--author", author, "--author-type", author_type, "--owner", OWNER,
+            code = pc.main(["--author", author, "--author-type", author_type, *flag, "--owner", OWNER,
                             "--base", base or self.base, "--head", head, "--repo", str(self.repo.path)])
         return code, out.getvalue()
 
@@ -160,15 +163,27 @@ class TestPullRequest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("no finding: 4 commits, 5 changed paths, 4 of them under partners/ scanned", out)
 
-    def test_the_owner_and_bots_may_change_any_path(self):
+    def test_the_owner_members_and_bots_may_change_any_path(self):
         head = self.head(files={"README.md": "see https" + "://example.org\n", "partners/_template/intake.md": TEMPLATE + b"\n"},
                          remove=["partners/other-lv/intake.md"])
-        for author, author_type, role in ((OWNER, "User", "the repository owner"), ("SVelderrainRuiz", "User", "the repository owner"),
-                                          ("dependabot[bot]", "Bot", "a bot"), ("Copilot", "Bot", "a bot")):
-            with self.subTest(author=author):
-                code, out = self.check(head, author, author_type)
+        for author, author_type, association, role in (
+                (OWNER, "User", "OWNER", "the repository owner"), ("SVelderrainRuiz", "User", "NONE", "the repository owner"),
+                ("lv-maintainer", "User", "MEMBER", MEMBER), ("lv-org-owner", "User", "OWNER", MEMBER),
+                ("dependabot[bot]", "Bot", "NONE", "a bot"), ("Copilot", "Bot", "CONTRIBUTOR", "a bot")):
+            with self.subTest(author=author, association=association):
+                code, out = self.check(head, author, author_type, association=association)
                 self.assertEqual(code, 0, out)
                 self.assertIn(f'author "{author}": {role}', out)
+
+    def test_an_outside_collaborator_a_contributor_or_no_association_is_a_partner(self):
+        head = self.head(files={"docs/notes.md": "x\n"})
+        for association in ("COLLABORATOR", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER", "MANNEQUIN", "NONE",
+                            None):
+            with self.subTest(association=association):
+                code, out = self.check(head, association=association)
+                self.assertEqual(code, 1, out)
+                self.assertIn(f'author "{PARTNER}": a partner', out)
+                self.assertIn('"docs/notes.md": added outside partners/suresh06-lv/', out)
 
     def test_a_partner_change_outside_its_folder_fails(self):
         cases = [
@@ -339,11 +354,14 @@ class TestContent(unittest.TestCase):
 
 class TestUsage(unittest.TestCase):
     def test_a_bad_argument_exits_2(self):
-        good = ["--author", PARTNER, "--author-type", "User", "--owner", OWNER, "--base", "a" * 40, "--head", "b" * 40]
-        for flag, value in (("--base", "abc123"), ("--head", "B" * 40), ("--owner", "bad owner"), ("--author", "bad login!")):
+        good = ["--author", PARTNER, "--author-type", "User", "--author-association", "NONE", "--owner", OWNER,
+                "--base", "a" * 40, "--head", "b" * 40]
+        for flag, value in (("--base", "abc123"), ("--head", "B" * 40), ("--owner", "bad owner"), ("--author", "bad login!"),
+                            ("--author-association", "member"), ("--author-association", "ADMIN"),
+                            ("--author-association", "")):
             argv = good.copy()
             argv[argv.index(flag) + 1] = value
-            with self.subTest(flag=flag):
+            with self.subTest(flag=flag, value=value):
                 with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
                     pc.main(argv)
                 self.assertEqual(cm.exception.code, 2)
@@ -384,6 +402,7 @@ class TestWorkflow(unittest.TestCase):
         self.assertEqual(dict(re.findall(r"^ {10}([A-Z_]+): (.+)$", job, re.M)), {
             "PR_AUTHOR": "${{ github.event.pull_request.user.login }}",
             "PR_AUTHOR_TYPE": "${{ github.event.pull_request.user.type }}",
+            "PR_AUTHOR_ASSOCIATION": "${{ github.event.pull_request.author_association }}",
             "REPO_OWNER": "${{ github.repository_owner }}",
             "BASE_SHA": "${{ github.event.pull_request.base.sha }}",
             "HEAD_SHA": "${{ github.event.pull_request.head.sha }}",
@@ -391,13 +410,16 @@ class TestWorkflow(unittest.TestCase):
         run = re.search(r"^ {8}run: python3 (tools/partner_check\.py .+)$", job, re.M)[1]
         repo = temp_repo(self)
         base = repo.commit(files={"README.md": "x\n"})
-        for files, expected in (({FOLDER + "intake.md": INTAKE}, 0), ({"docs/x.md": "x\n"}, 1)):
-            event = {"PR_AUTHOR": PARTNER, "PR_AUTHOR_TYPE": "User", "REPO_OWNER": OWNER, "BASE_SHA": base,
-                     "HEAD_SHA": repo.commit(base, files=files)}
+        for author, association, files, expected, role in (
+                (PARTNER, "CONTRIBUTOR", {FOLDER + "intake.md": INTAKE}, 0, "a partner"),
+                (PARTNER, "CONTRIBUTOR", {"docs/x.md": "x\n"}, 1, "a partner"),
+                ("lv-maintainer", "MEMBER", {"docs/x.md": "x\n"}, 0, MEMBER)):
+            event = {"PR_AUTHOR": author, "PR_AUTHOR_TYPE": "User", "PR_AUTHOR_ASSOCIATION": association, "REPO_OWNER": OWNER,
+                     "BASE_SHA": base, "HEAD_SHA": repo.commit(base, files=files)}
             r = subprocess.run(["bash", "-e", "-c", f"{shlex.quote(sys.executable)} {run}"], cwd=ROOT, capture_output=True,
                                text=True, env={**os.environ, **event, "GIT_DIR": str(repo.path / ".git")})
             self.assertEqual(r.returncode, expected, r.stdout + r.stderr)
-            self.assertIn(f'author "{PARTNER}": a partner', r.stdout)
+            self.assertIn(f'author "{author}": {role}', r.stdout)
 
 
 if __name__ == "__main__":

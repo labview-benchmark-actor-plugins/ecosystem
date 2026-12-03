@@ -27,9 +27,13 @@ CI's `partner files` check (`tools/partner_check.py`) runs on every pull request
 request against its parent, not only the pull request's total change, because a merge keeps every commit in the
 history of `main`:
 
-- A partner is a pull request author who is neither the repository owner nor a bot. Each commit of a partner's pull
-  request may only add, change or delete regular files under `partners/<login>/`, the login compared
-  case-insensitively: it touches no other path, renames nothing into or out of the folder, and adds no symlink.
+- A partner is a pull request author who is not the repository owner, not a member of the organization that owns the
+  repository (GitHub's author association `OWNER` or `MEMBER`; a fork of this repository may belong to an
+  organization) and not a bot. An outside collaborator is a partner. Because the check counts every member of that
+  organization as a maintainer, the organization admits only the fork's maintainers as members, never a partner. Each
+  commit of a partner's pull request may only add, change or delete regular files under `partners/<login>/`, the login
+  compared case-insensitively: it touches no other path, renames nothing into or out of the folder, and adds no
+  symlink.
 - No file that a commit of a pull request adds or changes under `partners/`, and no such file's path, may hold a URL,
   an access token, a private key, an e-mail address or an IPv4 or IPv6 address. Binary files such as a `.det` are
   read as Latin-1.
