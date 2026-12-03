@@ -26,6 +26,7 @@
   - this repository: the installer (`installer/`), the claim-verification loop (`verify/`), the Windows build toolchain (`tools/build-windows.ps1`, `installer/pins.json`), its wiki and its releases, including the CPython and npTDMS packages they carry;
   - the stakeholder site's sync from this repository;
   - the ecosystem's concentrator (`concentrator/`), which gathers the members', hosts' and billing status on the operator's laptop, and its per-user installer, whose partner choice installs only the pinned LabVIEW Benchmark Actor into a partner's VS Code;
+  - the partner intake of this repository: `PARTNERS.md`, the partners' folders under `partners/` and the `partner files` check of pull requests;
   - the local personas, the Open WebUI Knowledge bases they read, and the paid-call record per operator challenge.
 - Out of scope:
   - each member's own software requirements, which its own SRS and wiki hold (this repository's are the [SRS](./srs.md));
@@ -52,7 +53,7 @@ The site's member list (`src/data/members.json` in ecosystem-site, last changed 
 
 - The operator: sets the challenges and the decisions (ecosystem-control#480).
 - The laptop commander: the operator's agent; it opens and merges the sync PRs (D3).
-- Contributors and partners: build and run the installer ([SRS](./srs.md)); partners install the LabVIEW Benchmark Actor with the concentrator installer's partner choice (SYS-REQ-061).
+- Contributors and partners: build and run the installer ([SRS](./srs.md)); partners install the LabVIEW Benchmark Actor with the concentrator installer's partner choice (SYS-REQ-061) and add their intake under `partners/<login>/` (SYS-REQ-064).
 - Readers of the stakeholder site: see only public sources.
 
 ## Conventions
@@ -177,6 +178,13 @@ The site's member list (`src/data/members.json` in ecosystem-site, last changed 
 | SYS-REQ-062 | The concentrator installer's partner choice shall change nothing on the PC except the extension that VS Code installs and the installer's own temporary files. | A partner's PC gets no status server, Startup entry, Sandbox or configuration (K1), the concentrator itself still runs only on the operator's laptop (SYS-REQ-056), and the operator, partner 0, keeps the full concentrator as it was (K6). | The partner choice works only in the installer's plug-ins folder, which the installer deletes when it ends; it writes nothing under the install folder and no registry value, creates no uninstall entry, `uninstall.exe`, shortcut, Startup entry, `.wsb` or concentrator configuration, and stops or starts no server; on a PC with the full concentrator, its files, entries and running server are unchanged. | T: `tests/test_concentrator_partner.py`; D: the operator's partner run on the laptop, which for the partner choice replaces the footprint check of INST-TC-051 (K6). | labview-benchmark-actor discussion #151, K1, K6 | M | | tests/test_concentrator_partner.py | | specified |
 | SYS-REQ-063 | The concentrator installer's partner choice shall stop with a distinct non-zero exit code, and delete the download, when VS Code is missing, the download fails or the file does not match its pinned size or SHA-256. | A partner sees why the install failed, and a file that does not match its pin never reaches VS Code. | Exit codes 20 to 28 each name one cause, listed in `concentrator/README.md`; a missing `code.cmd` stops with 21 before any download; a redirect away from `https` is refused; a size or SHA-256 mismatch deletes the file without passing it to VS Code; an install or listing failure stops with 25 or 26; the installer's details show each step, and the installer ends with the script's exit code. | T: `tests/test_concentrator_partner.py`. | labview-benchmark-actor discussion #151, K1 | M | | tests/test_concentrator_partner.py | | specified |
 
+## 11. Partners
+
+| ID | Requirement | Rationale | Fit Criterion | Verification | Source | Priority | TestID | TestArtifact | CodeRef | Status |
+|---|---|---|---|---|---|---|---|---|---|---|
+| SYS-REQ-064 | A partner's pull request to this repository shall add, change or delete only regular files under `partners/<login>/`, where `<login>` is the partner's GitHub login. | Partners report through pull requests from forks, and a partner's change must not reach the code, the workflows or another partner's folder (K4, K9). | The `partner files` check takes a pull request author who is neither the repository owner nor a bot as a partner and compares the login case-insensitively; for a partner it fails on every path outside the folder that the pull request adds, changes, deletes or renames, and on a symlink or submodule inside the folder; it passes a pull request of the owner or a bot that changes other paths. | T: `tests/test_partner_check.py`; I: the operator's code-owner review (`.github/CODEOWNERS`, K3). | labview-benchmark-actor discussion #151, K3, K4, K9 | M | | tests/test_partner_check.py | | specified |
+| SYS-REQ-065 | No file under `partners/` shall hold a URL, an access token, a private key, an e-mail address or an IP address. | This repository and its CI logs are public, and a partner's intake must publish no secret and no address of a person, a machine or a network (K4, K9). | The `partner files` check scans every file that a pull request of any author adds or changes under `partners/`, and its path: binary files such as a DETT trace as Latin-1, and a file with a UTF-16 byte-order mark also as UTF-16. It fails on a URL, a GitHub, GitLab, AWS or Slack token, a PEM private-key block, an e-mail address and an IPv4 or IPv6 address, except a dotted quad right after the word `version`; its log names the file, the line and the kind of each finding, never the matched text; `partners/_template/intake.md` passes. | T: `tests/test_partner_check.py`. | labview-benchmark-actor discussion #151, K4, K9 | M | | tests/test_partner_check.py | | specified |
+
 ## Open Issues
 
 1. The wiki generator cannot write this scope yet. `wiki_generate.py` at RSR `v0.15.0` generates only the `software` and `test` scopes, and its configuration has one SRS path; repo-standards-review#1 tracks the gap. Until it ships, `.wiki-generator.json` leaves the `system` scope out, the wiki publishes this file as a document page, and SYS-REQ-009 is not met (C1).
@@ -188,6 +196,7 @@ The site's member list (`src/data/members.json` in ecosystem-site, last changed 
 7. The place of the challenge records of SYS-REQ-044 is not decided.
 8. Some fit criteria are the commander's proposal, not a stated threshold: those of SYS-REQ-007, SYS-REQ-042 and SYS-REQ-044, which rest on the commander's reading of ecosystem-control#480, and the 90 % and 5 % thresholds and the labelled test set of SYS-REQ-035 to SYS-REQ-039.
 9. The concentrator has no software requirements in the [SRS](./srs.md), so SYS-REQ-051 to SYS-REQ-063 have no TestID or CodeRef.
+10. The partner intake has no software requirements in the [SRS](./srs.md) either, so SYS-REQ-064 and SYS-REQ-065 have no TestID or CodeRef. The `partner files` check runs the workflow and script of the pull request it checks, so a pull request that changes them changes its own check: the operator's code-owner review (K3) is the gate for such a change, and the check blocks a merge only if the `main` ruleset requires it.
 ## Change log
 
 | Date | Change |
@@ -198,3 +207,4 @@ The site's member list (`src/data/members.json` in ecosystem-site, last changed 
 | 2026-12-01 | Concentrator v0.1.2, the Benchmark Actor persona entry (ecosystem-control#498): SYS-REQ-051 allows the kit, program and exchange folders; SYS-REQ-058 and SYS-REQ-059 added: 59 system requirements. |
 | 2026-12-01 | Concentrator v0.1.3 (ecosystem-control#501): SYS-REQ-060 added, so the public view names no private repository: 60 system requirements. |
 | 2026-12-03 | Concentrator v0.2.0, the installer's partner choice (labview-benchmark-actor discussion #151, K1): SYS-REQ-061 to SYS-REQ-063 added, and SYS-REQ-057's install folder and uninstaller apply to the full choice: 63 system requirements. |
+| 2026-12-03 | The partner intake (labview-benchmark-actor discussion #151, K3, K4, K9): section 11, SYS-REQ-064 and SYS-REQ-065 added: 65 system requirements. |

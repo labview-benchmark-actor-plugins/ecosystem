@@ -35,6 +35,13 @@ workstation's Open WebUI. Its per-user installer, `concentrator-installer.exe`, 
 `concentrator-vX.Y.Z` (SyRS section 10). The installer's partner choice (`/S /PARTNER` when silent) installs only the
 pinned LabVIEW Benchmark Actor into VS Code. [`concentrator/README.md`](concentrator/README.md) has the details.
 
+## Partners
+
+[`PARTNERS.md`](PARTNERS.md) says how a partner joins: a kickoff issue on this repository, the concentrator installer's
+partner choice, and a pull request from a fork that adds only `partners/<login>/`, filled in from
+[`partners/_template/`](partners/_template/intake.md) (SyRS section 11). [`.github/CODEOWNERS`](.github/CODEOWNERS)
+makes the operator the code owner of every file.
+
 ## Get the installer
 
 Each test kit is a GitHub release named `installer-test-<12 hex digits>`, where the digits are the
@@ -95,6 +102,11 @@ are skipped there. It then runs `python3 -m installer.footprint check`, `python3
 `python3 -m installer.build check`, installs `makensis` (Ubuntu package `nsis`) and compiles
 `installer/nsis/main.nsi` with warnings as errors, once as is and once with the test-only engine override, and then
 `concentrator/nsis/concentrator.nsi` with warnings as errors.
+
+On a pull request, CI's `partner files` check runs `tools/partner_check.py` with the pull request's author and commits:
+a partner's pull request may change only `partners/<login>/`, and no file that a pull request adds or changes under
+`partners/` may hold a URL, an access token, a private key, an e-mail address or an IP address
+([`PARTNERS.md`](PARTNERS.md)).
 
 ## How a kit is built
 
