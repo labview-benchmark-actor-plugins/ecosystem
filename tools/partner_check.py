@@ -3,15 +3,23 @@
 
   python3 tools/partner_check.py --author LOGIN --author-type TYPE --owner OWNER --base SHA --head SHA [--repo DIR]
 
-A partner is an author who is neither the repository owner nor a bot. A partner's pull request may only add, change or
-delete regular files under partners/<login>/, the login compared case-insensitively. Every file that a pull request
-of any author adds or changes under partners/ must hold no URL, token, private key, e-mail address or IPv4 or IPv6
-address. Files are read as Latin-1, so binary files such as a DETT trace are scanned too, and also as UTF-16 when they
-start with a UTF-16 byte-order mark. A finding names the file, the line and the kind, never the matched text.
+The check compares each commit of the pull request, `git rev-list --parents --reverse BASE..HEAD`, with its parent
+rather than only looking at the pull request's total change: a merge keeps every commit in the history, so a value that
+one commit adds and a later commit removes is still a finding. A merge commit or a commit with no parent is a finding
+and is not scanned; its author rebases the branch on the base branch instead.
+
+A partner is an author who is neither the repository owner nor a bot. Each commit of a partner's pull request may only
+add, change or delete regular files under partners/<login>/, the login compared case-insensitively. Every file that a
+commit of a pull request of any author adds or changes under partners/ must hold no URL, token, private key, e-mail
+address or IPv4 or IPv6 address. Files are read as Latin-1, so binary files such as a DETT trace are scanned too, and
+also as UTF-16 when they start with a UTF-16 byte-order mark; each blob is read and scanned once, however many commits
+hold it. A finding starts with the commit's short SHA and names the file, the line and the kind, never the matched
+text.
 
 Exit 0 when there is no finding, 1 on a finding, 2 on a usage or git error.
 """
 import argparse
+import functools
 import ipaddress
 import json
 import re
@@ -42,8 +50,11 @@ IPV6_WORD = re.compile(r"(?<![0-9A-Za-z_.:])[0-9A-Fa-f.:]{2,45}(?![0-9A-Za-z_.:]
 # A dotted quad right after the word "version", as in .NET's "Version=4.0.0.0" inside a DETT trace, is a version.
 VERSION_BEFORE = re.compile(r"version\s*[=:]?\s*$", re.I)
 SHOWN_PER_FILE = 20
+MERGE = "a merge commit, which is not checked; rebase the branch on the base branch instead of merging"
+ROOT = "a commit with no parent, which is not checked; rebase the branch on the base branch"
 
 Entry = namedtuple("Entry", "status mode blob path")
+Commit = namedtuple("Commit", "sha parents")
 
 
 class GitError(Exception):
@@ -61,18 +72,31 @@ def git(repo, *args):
     return r.stdout
 
 
-def changes(repo, base, head):
-    """The pull request's changes, base...head as on GitHub, one entry per path (a rename is a delete and an add)."""
-    fields = git(repo, "diff", "--raw", "-z", "--no-renames", "--no-abbrev", f"{base}...{head}", "--").split(b"\0")
+def commits(repo, base, head):
+    """The pull request's commits, base..head, each after its parents, with their parents."""
+    found = []
+    out = git(repo, "rev-list", "--parents", "--reverse", f"{base}..{head}", "--")
+    for line in out.decode("ascii", "replace").splitlines():
+        shas = line.split(" ")
+        if not all(SHA.fullmatch(sha) for sha in shas):
+            raise GitError("git rev-list gave output in an unknown format")
+        found.append(Commit(shas[0], tuple(shas[1:])))
+    return found
+
+
+def changes(repo, parent, commit):
+    """A commit's changes from its parent, one entry per path (a rename is a delete and an add)."""
+    fields = git(repo, "diff-tree", "--raw", "-z", "--no-renames", "--no-abbrev", "-r", parent, commit, "--")
+    fields = fields.split(b"\0")
     if fields[-1:] == [b""]:
         fields.pop()
     if len(fields) % 2:
-        raise GitError("git diff gave output in an unknown format")
+        raise GitError("git diff-tree gave output in an unknown format")
     entries = []
     for meta, path in zip(fields[0::2], fields[1::2]):
         m = RAW.fullmatch(meta)
         if m is None:
-            raise GitError("git diff gave output in an unknown format")
+            raise GitError("git diff-tree gave output in an unknown format")
         entries.append(Entry(m["status"].decode(), m["mode"].decode(), m["blob"].decode(),
                              path.decode("utf-8", "surrogateescape")))
     return entries
@@ -128,13 +152,23 @@ def content_findings(text):
     return list(found)
 
 
+def blob_findings(read):
+    """findings(blob): the unique (line, kind) of the blob's content findings, in order; read(blob) gives its bytes.
+    Each blob is read and scanned once, however many commits hold it."""
+    @functools.cache
+    def findings(blob):
+        return tuple(dict.fromkeys(item for text in texts(read(blob)) for item in content_findings(text)))
+    return findings
+
+
 def in_folder(path, login):
     parts = path.split("/")
     return len(parts) > 2 and parts[0] == "partners" and parts[1].isascii() and parts[1].lower() == login.lower()
 
 
-def check(entries, login, read):
-    """(lines to print, number of findings, files scanned); login is None unless the author is a partner."""
+def check(entries, login, findings):
+    """(lines to print, number of findings, files scanned) of one commit's entries; login is None unless the author is
+    a partner, and findings is a blob_findings()."""
     lines, count, scanned = [], 0, 0
     for e in entries:
         name = shown(e.path)
@@ -151,12 +185,35 @@ def check(entries, login, read):
         for kind in dict.fromkeys(kind for _start, _end, kind in scan(e.path)):
             lines.append(f"{name}: {kind} in the path")
             count += 1
-        found = list(dict.fromkeys(item for text in texts(read(e.blob)) for item in content_findings(text)))
+        found = findings(e.blob)
         lines += [f"{name} line {line}: {kind}" for line, kind in found[:SHOWN_PER_FILE]]
         if len(found) > SHOWN_PER_FILE:
             lines.append(f"{name}: {len(found) - SHOWN_PER_FILE} more findings")
         count += len(found)
     return lines, count, scanned
+
+
+def check_commits(repo, base, head, login):
+    """(lines to print, number of findings, commits, changed paths, files scanned) of the commits base..head, each
+    compared with its parent; login is None unless the author is a partner."""
+    findings = blob_findings(lambda blob: git(repo, "cat-file", "blob", blob))
+    lines, count, paths, scanned = [], 0, 0, 0
+    found = commits(repo, base, head)
+    for c in found:
+        tag = f"commit {c.sha[:7]}: "
+        if len(c.parents) != 1:
+            lines.append(tag + (MERGE if c.parents else ROOT))
+            count += 1
+            continue
+        entries = changes(repo, c.parents[0], c.sha)
+        c_lines, c_count, c_scanned = check(entries, login, findings)
+        lines += [tag + line for line in c_lines]
+        count, paths, scanned = count + c_count, paths + len(entries), scanned + c_scanned
+    return lines, count, len(found), paths, scanned
+
+
+def plural(n, word):
+    return f"{n} {word}{'' if n == 1 else 's'}"
 
 
 def main(argv=None):
@@ -180,9 +237,8 @@ def main(argv=None):
     role = "the repository owner" if owner else "a bot" if bot else "a partner"
     print(f"author {json.dumps(args.author)}: {role}")
     try:
-        entries = changes(args.repo, args.base, args.head)
-        lines, count, scanned = check(entries, None if owner or bot else args.author,
-                                      lambda blob: git(args.repo, "cat-file", "blob", blob))
+        lines, count, n, paths, scanned = check_commits(args.repo, args.base, args.head,
+                                                        None if owner or bot else args.author)
     except GitError as e:
         print(f"partner files: {e}", file=sys.stderr)
         return 2
@@ -191,7 +247,8 @@ def main(argv=None):
     if count:
         print(f"{count} finding{'s' if count > 1 else ''}; PARTNERS.md says what a partner's pull request may hold")
         return 1
-    print(f"no finding: {len(entries)} changed paths, {scanned} of them under partners/ scanned")
+    summary = f"{plural(n, 'commit')}, {plural(paths, 'changed path')}, {scanned} of them under partners/ scanned"
+    print(f"no finding: {summary}")
     return 0
 
 

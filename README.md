@@ -103,10 +103,10 @@ are skipped there. It then runs `python3 -m installer.footprint check`, `python3
 `installer/nsis/main.nsi` with warnings as errors, once as is and once with the test-only engine override, and then
 `concentrator/nsis/concentrator.nsi` with warnings as errors.
 
-On a pull request, CI's `partner files` check runs `tools/partner_check.py` with the pull request's author and commits:
-a partner's pull request may change only `partners/<login>/`, and no file that a pull request adds or changes under
-`partners/` may hold a URL, an access token, a private key, an e-mail address or an IP address
-([`PARTNERS.md`](PARTNERS.md)).
+On a pull request, CI's `partner files` check runs `tools/partner_check.py` on each of the pull request's commits: no
+commit of a partner's pull request may change a path outside `partners/<login>/`, no file that a commit adds or
+changes under `partners/` may hold a URL, an access token, a private key, an e-mail address or an IP address, and a
+pull request holds no merge commit ([`PARTNERS.md`](PARTNERS.md)).
 
 ## How a kit is built
 

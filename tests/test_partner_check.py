@@ -68,7 +68,8 @@ VERDICT = json.dumps({"schema": "labview-benchmark-actor/dett-timing-verdict@1",
 # A DETT trace is a .NET BinaryFormatter stream: binary records around UTF-8 strings such as assembly names.
 DET = b"\x00\x01\x00\x00\x00\xff\xff\xff\xff\x01" + b"DETT, Version=4.0.0.0, Culture=neutral, PublicKeyToken=null" + bytes(range(256)) * 4
 
-# Built by concatenation, so that no secret-shaped string sits in this file.
+# Tokens, keys, e-mail addresses and URLs are built by concatenation, so that no secret-shaped string sits in this file.
+# The IP addresses are from the documentation ranges (RFC 5737, RFC 3849), and ::1 is the IPv6 loopback.
 SECRETS = {
     "a URL": ["see https" + "://example.org/run", "www" + ".example.org", "file" + ":///C:/data"],
     "a GitHub token": ["ghp_" + "A1b2C3d4E5" * 4, "github_pat_" + "11ABCDEFG0_" * 4],
@@ -77,13 +78,13 @@ SECRETS = {
     "a Slack token": ["xoxb-" + "1234567890-abcdefghij"],
     "a private key": ["-----BEGIN " + "OPENSSH PRIVATE KEY-----", "-----BEGIN " + "PGP PRIVATE KEY BLOCK-----"],
     "an e-mail address": ["jane.doe" + "@example.com", "<ops+ci" + "@mail.example.co.uk>"],
-    "an IPv4 address": ["host 192.168" + ".1.20", "10.0.0" + ".1:8080"],
-    "an IPv6 address": ["fe80::1c2d:" + "3e4f:5a6b:7c8d%12", "[2001:db8::" + "ff00:42:8329]:443", "::" + "1"],
+    "an IPv4 address": ["host 192.0.2.20", "198.51.100.1:8080", "203.0.113.7"],
+    "an IPv6 address": ["2001:db8::1c2d:3e4f:5a6b:7c8d%12", "[2001:db8::ff00:42:8329]:443", "::1"],
 }
 NOT_FOUND = [
     "labview-benchmark-actor/dett-timing-verdict@1", "experiments/dett-timing/crosscheck.mjs", "partners/<login>/",
-    "12:30:45.250", "10:15", "std::string", "a:b:c", "24.3.0.49152", "1.2.3.4.5", "10.0.26100.2605", "32.0.15.6094",
-    "DETT, Version=4.0.0.0, Culture=neutral", "version 1.2.3.4", "ghp_short", "AKIA1234", "2560x1440 at 165 Hz",
+    "12:30:45.250", "10:15", "std::string", "a:b:c", "24.3.0.49152", "192.0.2.4.5", "10.0.26100.2605", "32.0.15.6094",
+    "DETT, Version=4.0.0.0, Culture=neutral", "version 192.0.2.4", "ghp_short", "AKIA1234", "2560x1440 at 165 Hz",
 ]
 
 
@@ -101,7 +102,7 @@ class Repo:
         run_git(path, "init", "-q")
         self.env = {**os.environ, "GIT_INDEX_FILE": str(path / ".git" / "test-index")}
 
-    def commit(self, parent=None, files=None, links=None, gitlinks=None, remove=()):
+    def commit(self, parent=None, files=None, links=None, gitlinks=None, remove=(), merged=()):
         run_git(self.path, "read-tree", *([parent] if parent else ["--empty"]), env=self.env)
         for path in remove:
             run_git(self.path, "update-index", "--force-remove", "--", path, env=self.env)
@@ -113,7 +114,8 @@ class Repo:
         for path, sha in (gitlinks or {}).items():
             run_git(self.path, "update-index", "--add", "--cacheinfo", f"160000,{sha},{path}", env=self.env)
         tree = run_git(self.path, "write-tree", env=self.env)
-        return run_git(self.path, "commit-tree", tree, *(["-p", parent] if parent else []), "-m", "test", env=self.env)
+        parents = [arg for sha in ([parent] if parent else []) + list(merged) for arg in ("-p", sha)]
+        return run_git(self.path, "commit-tree", tree, *parents, "-m", "test", env=self.env)
 
 
 def temp_repo(case):
@@ -133,11 +135,11 @@ class TestPullRequest(unittest.TestCase):
     def head(self, **change):
         return self.repo.commit(self.base, **change)
 
-    def check(self, head, author=PARTNER, author_type="User"):
+    def check(self, head, author=PARTNER, author_type="User", base=None):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             code = pc.main(["--author", author, "--author-type", author_type, "--owner", OWNER,
-                            "--base", self.base, "--head", head, "--repo", str(self.repo.path)])
+                            "--base", base or self.base, "--head", head, "--repo", str(self.repo.path)])
         return code, out.getvalue()
 
     def test_a_partner_may_add_change_and_delete_files_in_its_own_folder(self):
@@ -146,7 +148,17 @@ class TestPullRequest(unittest.TestCase):
         code, out = self.check(head, author="Suresh06-LV")
         self.assertEqual(code, 0, out)
         self.assertIn('author "Suresh06-LV": a partner', out)
-        self.assertIn("no finding: 4 changed paths, 3 of them under partners/ scanned", out)
+        self.assertIn("no finding: 1 commit, 4 changed paths, 3 of them under partners/ scanned", out)
+
+    def test_a_clean_pull_request_of_several_commits_passes(self):
+        main = self.head(files={"docs/notes.md": "x\n"})
+        first = self.head(files={FOLDER + "intake.md": TEMPLATE})
+        second = self.repo.commit(first, files={FOLDER + "stage6-verdict.json": VERDICT})
+        third = self.repo.commit(second, files={FOLDER + "intake.md": INTAKE, FOLDER + "trace.det": DET})
+        head = self.repo.commit(third, remove=[FOLDER + "old.txt"])
+        code, out = self.check(head, base=main)
+        self.assertEqual(code, 0, out)
+        self.assertIn("no finding: 4 commits, 5 changed paths, 4 of them under partners/ scanned", out)
 
     def test_the_owner_and_bots_may_change_any_path(self):
         head = self.head(files={"README.md": "see https" + "://example.org\n", "partners/_template/intake.md": TEMPLATE + b"\n"},
@@ -175,9 +187,26 @@ class TestPullRequest(unittest.TestCase):
         ]
         for change, line in cases:
             with self.subTest(line):
-                code, out = self.check(self.head(**change))
+                head = self.head(**change)
+                code, out = self.check(head)
                 self.assertEqual(code, 1, out)
-                self.assertIn(f"{line} outside partners/{PARTNER}/\n1 finding;", out)
+                self.assertIn(f"commit {head[:7]}: {line} outside partners/{PARTNER}/\n1 finding;", out)
+
+    def test_a_change_outside_its_folder_that_a_later_commit_reverts_still_fails(self):
+        cases = [
+            ({"files": {"docs/notes.md": "x\n"}}, {"remove": ["docs/notes.md"]}, ("added", "deleted"), "docs/notes.md"),
+            ({"files": {"README.md": "changed\n"}}, {"files": {"README.md": "# ecosystem\n"}}, ("changed", "changed"),
+             "README.md"),
+        ]
+        for change, revert, (done, undone), path in cases:
+            with self.subTest(path):
+                first = self.head(**change)
+                second = self.repo.commit(first, **revert)
+                head = self.repo.commit(second, files={FOLDER + "intake.md": INTAKE})
+                code, out = self.check(head)
+                self.assertEqual(code, 1, out)
+                self.assertIn(f'commit {first[:7]}: "{path}": {done} outside partners/{PARTNER}/\n'
+                              f'commit {second[:7]}: "{path}": {undone} outside partners/{PARTNER}/\n2 findings;', out)
 
     def test_a_symlink_or_submodule_in_its_folder_fails(self):
         cases = [
@@ -193,16 +222,64 @@ class TestPullRequest(unittest.TestCase):
 
     def test_a_secret_fails_the_check_and_is_not_printed(self):
         secret = "jane.doe" + "@example.com"
-        code, out = self.check(self.head(files={FOLDER + "intake.md": f"# Partner intake\n- Agent: {secret}\n"}))
+        head = self.head(files={FOLDER + "intake.md": f"# Partner intake\n- Agent: {secret}\n"})
+        code, out = self.check(head)
         self.assertEqual(code, 1, out)
-        self.assertIn(f'"{FOLDER}intake.md" line 2: an e-mail address\n', out)
+        self.assertIn(f'commit {head[:7]}: "{FOLDER}intake.md" line 2: an e-mail address\n', out)
         self.assertNotIn("jane.doe", out)
         self.assertNotIn("example.com", out)
+
+    def test_a_secret_that_a_later_commit_removes_still_fails(self):
+        secret = "jane.doe" + "@example.com"
+        first = self.head(files={FOLDER + "intake.md": f"# Partner intake\n- Agent: {secret}\n"})
+        head = self.repo.commit(first, files={FOLDER + "intake.md": INTAKE})
+        code, out = self.check(head)
+        self.assertEqual(code, 1, out)
+        self.assertIn(f'\ncommit {first[:7]}: "{FOLDER}intake.md" line 2: an e-mail address\n1 finding;', out)
+        self.assertNotIn("jane.doe", out)
+
+    def test_a_merge_commit_fails_for_any_author_and_is_not_scanned(self):
+        main = self.head(files={"docs/notes.md": "x\n"})
+        side = self.head(files={FOLDER + "intake.md": INTAKE})
+        merge = self.repo.commit(side, files={"docs/notes.md": "x\n"}, merged=[main])
+        for author in (PARTNER, OWNER):
+            with self.subTest(author=author):
+                code, out = self.check(merge, author, base=main)
+                self.assertEqual(code, 1, out)
+                self.assertIn(f"\ncommit {merge[:7]}: a merge commit, which is not checked; rebase the branch on the "
+                              "base branch instead of merging\n1 finding;", out)
+
+    def test_a_commit_with_no_parent_fails(self):
+        root = self.repo.commit(files={FOLDER + "intake.md": INTAKE})
+        head = self.repo.commit(root, files={FOLDER + "stage6-verdict.json": VERDICT})
+        code, out = self.check(head)
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"\ncommit {root[:7]}: a commit with no parent, which is not checked; rebase the branch on the "
+                      "base branch\n1 finding;", out)
+
+    def test_a_blob_in_several_commits_is_read_once(self):
+        leaked = ("# Partner intake\n- Agent: jane.doe" + "@example.com\n").encode()
+        first = self.head(files={FOLDER + "intake.md": leaked})
+        second = self.repo.commit(first, files={FOLDER + "copy.md": leaked})
+        third = self.repo.commit(second, files={FOLDER + "intake.md": INTAKE})
+        head = self.repo.commit(third, files={FOLDER + "intake.md": leaked})
+        with mock.patch.object(pc, "git", wraps=pc.git) as git:
+            code, out = self.check(head)
+        self.assertEqual(code, 1, out)
+        reads = [c.args[3] for c in git.call_args_list if c.args[1] == "cat-file"]
+        self.assertEqual(len(reads), 2, reads)
+        self.assertEqual(len(set(reads)), 2, reads)
+        self.assertEqual([line for line in out.splitlines() if line.startswith("commit ")], [
+            f'commit {first[:7]}: "{FOLDER}intake.md" line 2: an e-mail address',
+            f'commit {second[:7]}: "{FOLDER}copy.md" line 2: an e-mail address',
+            f'commit {head[:7]}: "{FOLDER}intake.md" line 2: an e-mail address',
+        ])
+        self.assertIn("\n3 findings;", out)
 
     def test_an_unknown_commit_or_a_missing_git_exits_2(self):
         code, out = self.check("0" * 40)
         self.assertEqual(code, 2, out)
-        self.assertIn("partner files: git diff failed: ", out)
+        self.assertIn("partner files: git rev-list failed: ", out)
         with mock.patch.object(pc.subprocess, "run", side_effect=FileNotFoundError(2, "No such file", "git")):
             code, out = self.check(self.base)
         self.assertEqual(code, 2, out)
@@ -211,7 +288,8 @@ class TestPullRequest(unittest.TestCase):
 
 class TestContent(unittest.TestCase):
     def check(self, data, path=FOLDER + "intake.md", login=PARTNER):
-        lines, count, _scanned = pc.check([pc.Entry("A", "100644", "0" * 40, path)], login, lambda _blob: data)
+        lines, count, _scanned = pc.check([pc.Entry("A", "100644", "0" * 40, path)], login,
+                                          pc.blob_findings(lambda _blob: data))
         return lines, count
 
     def test_each_kind_is_found_in_text_and_binary_files_and_never_printed(self):
@@ -253,7 +331,7 @@ class TestContent(unittest.TestCase):
             self.assertTrue(line.startswith('"partners/'), line)
 
     def test_a_file_shows_at_most_20_findings(self):
-        lines, count = self.check("".join(f"10.0.0.{n}\n" for n in range(1, 26)).encode())
+        lines, count = self.check("".join(f"192.0.2.{n}\n" for n in range(1, 26)).encode())
         self.assertEqual(count, 25)
         self.assertEqual(len(lines), 21)
         self.assertEqual(lines[-1], f'"{FOLDER}intake.md": 5 more findings')

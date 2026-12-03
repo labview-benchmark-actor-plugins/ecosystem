@@ -23,15 +23,25 @@ labview-benchmark-actor discussion #151.
 
 ## The `partner files` check
 
-CI's `partner files` check (`tools/partner_check.py`) runs on every pull request:
+CI's `partner files` check (`tools/partner_check.py`) runs on every pull request. It checks each commit of the pull
+request against its parent, not only the pull request's total change, because a merge keeps every commit in the
+history of `main`:
 
-- A partner is a pull request author who is neither the repository owner nor a bot. A partner's pull request may only
-  add, change or delete regular files under `partners/<login>/`, the login compared case-insensitively: it touches no
-  other path, renames nothing into or out of the folder, and adds no symlink.
-- No file that a pull request adds or changes under `partners/`, and no such file's path, may hold a URL, an access
-  token, a private key, an e-mail address or an IPv4 or IPv6 address. Binary files such as a `.det` are read as
-  Latin-1.
-- A finding names the file, the line and the kind, never the matched text, and fails the check.
+- A partner is a pull request author who is neither the repository owner nor a bot. Each commit of a partner's pull
+  request may only add, change or delete regular files under `partners/<login>/`, the login compared
+  case-insensitively: it touches no other path, renames nothing into or out of the folder, and adds no symlink.
+- No file that a commit of a pull request adds or changes under `partners/`, and no such file's path, may hold a URL,
+  an access token, a private key, an e-mail address or an IPv4 or IPv6 address. Binary files such as a `.det` are
+  read as Latin-1.
+- A pull request, whoever its author, holds no merge commit and no commit without a parent. A partner brings the
+  branch up to date by rebasing it on `main`, never by merging `main` into it.
+- A finding starts with the commit's short SHA and names the file, the line and the kind, never the matched text, and
+  fails the check.
+
+A later commit that removes a finding does not clear it, because the value stays in the earlier commit. The partner
+rewrites the branch without it, for example with `git rebase -i`, and force-pushes the clean history. A token, key or
+password that reached any pushed commit counts as public even after the force-push, so its owner also revokes it and
+replaces it.
 
 [`.github/CODEOWNERS`](.github/CODEOWNERS) makes the operator the code owner of every file. The check runs the pull
 request's own workflow and script, so the operator's code-owner review is what stops a pull request that changes
