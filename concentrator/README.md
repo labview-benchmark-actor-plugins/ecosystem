@@ -44,6 +44,45 @@ The Start Menu folder *Ecosystem* gets:
 The Startup folder gets *Ecosystem Concentrator*, which runs `serve` hidden (`pythonw`) at logon. There is no scheduled task. An entry
 whose URL is missing from the configuration is skipped and an older copy of it is removed.
 
+### Partner choice
+
+A partner who needs only the LabVIEW Benchmark Actor in VS Code (labview-benchmark-actor discussion #151, K1) runs the same installer
+and picks *Partner: install LabVIEW Benchmark Actor into VS Code only* on its first page; the full concentrator stays the default. A
+silent partner install is `concentrator-installer.exe /S /PARTNER`; `/S` alone still installs the full concentrator. VS Code must
+already be installed. The partner choice needs no Python: the installer unpacks a Windows PowerShell 5.1 script,
+[`partner/install-lba.ps1`](partner/install-lba.ps1), and [`sandbox-kit.json`](sandbox-kit.json) into its own temporary folder, and
+the script:
+
+1. Finds VS Code's command line `code.cmd` in `%LOCALAPPDATA%\Programs\Microsoft VS Code\bin`, then in
+   `%ProgramFiles%\Microsoft VS Code\bin`, then on `PATH`. Without it, it stops before any download.
+2. Downloads the `vsix` entry of `sandbox-kit.json`, the pin the [persona](#benchmark-actor-persona) uses, from its official GitHub
+   release URL only, over TLS 1.2. On a transient HTTP or transport error it makes up to three attempts; a redirect away from HTTPS
+   is refused.
+3. Checks the size, then the SHA-256. On a mismatch it deletes the file and stops; VS Code never sees it.
+4. Runs `code.cmd --install-extension <file> --force`, then checks that `code.cmd --list-extensions --show-versions` lists
+   `svelderrainruiz.labview-benchmark-actor@<pinned version>`.
+5. Deletes the download. Reload VS Code to use the extension; to remove it, uninstall it in VS Code.
+
+The partner choice writes nothing under the install folder and no registry value. It makes no uninstall entry, `uninstall.exe`,
+shortcut, Startup entry, `.wsb` or `concentrator.json`, and starts or stops no server, so on a PC that has the full concentrator its
+files, entries and running server stay as they are. The installer's details show each step; on a failure it ends with one of these
+exit codes:
+
+| Exit code | Meaning |
+|---|---|
+| 20 | The `vsix` pin in `sandbox-kit.json` is not valid |
+| 21 | VS Code's `code.cmd` was not found; nothing was downloaded |
+| 22 | The download failed: three transient failures, or one permanent failure such as HTTP 404 or a redirect away from HTTPS |
+| 23 | The download does not have the pinned size; it was deleted |
+| 24 | The download does not have the pinned SHA-256; it was deleted |
+| 25 | VS Code did not install the file |
+| 26 | VS Code does not list the pinned version |
+| 27 | Any other error in the script |
+| 28 | Windows PowerShell did not run the script to its end, for example because a policy blocks scripts |
+
+The script's `-TestDownloadBase http://127.0.0.1:<port>` parameter is for the tests only, which serve the release from the loopback;
+the installer never passes it.
+
 ## Configuration
 
 The configuration is `%LOCALAPPDATA%\Ecosystem\concentrator.json`. It holds your private host names, so it is never committed and the
@@ -192,7 +231,7 @@ Keep the aliases and abstracts in your local `concentrator.json` only.
 From a clean checkout of the commit to release (the folder name is the first 12 hex digits of that commit):
 
 ```
-python -m concentrator.kit build --out kit-concentrator\<12-hex commit> --release-tag concentrator-v0.1.4
+python -m concentrator.kit build --out kit-concentrator\<12-hex commit> --release-tag concentrator-v0.2.0
 python -m concentrator.kit verify kit-concentrator\<12-hex commit>
 ```
 
