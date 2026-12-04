@@ -15,7 +15,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 
-from concentrator import cli, config, persona, shortcuts
+from concentrator import canonical, cli, config, persona, shortcuts
 
 PKG = Path(__file__).resolve().parent.parent / "concentrator"
 WS_URL = "http://workstation.example:8080"
@@ -53,6 +53,17 @@ class Clock:
 def entry(role, name, data):
     return {"role": role, "name": name, "url": f"https://github.com/example-owner/{role}/releases/download/v1/{name}",
             "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def make_canonical(cfg_path, text=b"dett-events.json: 4 events.\n"):
+    """A built canonical folder as far as the persona reads it: the manifest and summary.txt."""
+    folder = config.canonical_dir(cfg_path)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / canonical.SUMMARY).write_bytes(text)
+    sha = hashlib.sha256(text).hexdigest()
+    (folder / canonical.MANIFEST).write_text(json.dumps({"schema": canonical.MANIFEST_SCHEMA, "files": [
+        {"name": canonical.SUMMARY, "bytes": len(text), "sha256": sha}]}), encoding="ascii")
+    return folder, sha
 
 
 class Base(unittest.TestCase):
@@ -211,6 +222,32 @@ class TestWsb(Base):
                          sorted([f["name"] for f in self.files] + list(persona.SCRIPTS) + ["sandbox-kit.json", "authorized_key.pub"]))
         self.assertTrue(wsb.read_bytes().endswith(b"</Configuration>\r\n"))
 
+    def mapped(self, wsb):
+        return [(m.findtext("HostFolder"), m.findtext("SandboxFolder"), m.findtext("ReadOnly"))
+                for m in ET.fromstring(wsb.read_text(encoding="utf-8")).iter("MappedFolder")]
+
+    def test_persona_canonical_maps_the_canonical_folder_read_only_and_only_while_it_is_true(self):
+        self.cache_kit()
+        folder, _ = make_canonical(self.cfg_path)
+        wsb, lba, reason = self.prepare()
+        self.assertTrue(lba, reason)
+        self.assertNotIn(r"C:\canonical", [m[1] for m in self.mapped(wsb)], "persona_canonical defaults to false")
+        self.cfg["persona_canonical"] = True
+        wsb, lba, reason = self.prepare()
+        mapped = self.mapped(wsb)
+        self.assertEqual(len(mapped), 5)
+        self.assertEqual(mapped[-1], (str(folder), r"C:\canonical", "true"))
+
+    def test_persona_canonical_without_a_built_folder_fails_plainly(self):
+        self.cache_kit()
+        self.cfg["persona_canonical"] = True
+        with self.assertRaisesRegex(persona.PersonaError, "build it with python -m concentrator canonical"):
+            self.prepare()
+        folder, _ = make_canonical(self.cfg_path)
+        (folder / canonical.MANIFEST).write_text("{}", encoding="ascii")
+        with self.assertRaisesRegex(persona.PersonaError, "holds no canonical folder"):
+            self.prepare()
+
     def test_without_the_kit_the_file_is_the_v011_one_and_nothing_is_downloaded(self):
         wsb, lba, reason = self.prepare(opener=lambda url, timeout: self.fail("downloaded"))
         self.assertFalse(lba)
@@ -284,6 +321,8 @@ class TestPersonaRun(Base):
         self.open = False
         self.launched, self.ssh, self.lines = [], [], []
         self.probe = {"direct": {"seriesHash": SERIES, "points": 3}, "viewerSourceSha256": SERIES, "match": True}
+        self.canonical_scripts = []
+        self.canonical_reply = (0, "canonical: summary.txt SHA-256 x matches the manifest\n1. Run 355 is followed by a 6264 ms stall.", "")
 
     def launch(self, argv):
         self.launched.append(argv)
@@ -299,6 +338,9 @@ class TestPersonaRun(Base):
         if command == "exit 0":
             return 0, "", ""
         script = base64.b64decode(command.rsplit(" ", 1)[1]).decode("utf-16-le")
+        if persona.SANDBOX_CANONICAL in script:
+            self.canonical_scripts.append(script)
+            return self.canonical_reply
         if "--self-test" in script:
             return 0, json.dumps({"toolCalls": [{"name": "get_host_capabilities", "ok": True}], "exitCode": 0}), ""
         if "--prompt" in script:
@@ -340,6 +382,43 @@ class TestPersonaRun(Base):
         self.assertEqual(self.persona(), 1)
         self.assertIn("match=False", "\n".join(self.lines))
         self.assertEqual(self.lines[-1], "RESULT: FAIL")
+
+    def test_without_persona_canonical_no_canonical_question_is_asked(self):
+        make_canonical(self.cfg_path)
+        self.assertEqual(self.persona(), 0, self.lines)
+        self.assertEqual(self.canonical_scripts, [])
+
+    def test_the_canonical_question_checks_the_summary_hash_and_prints_the_answer(self):
+        self.cfg["persona_canonical"] = True
+        _, sha = make_canonical(self.cfg_path)
+        self.assertEqual(self.persona(), 0, self.lines)
+        self.assertEqual(self.lines[-1], "RESULT: PASS")
+        text = "\n".join(self.lines)
+        self.assertIn(f"canonical question (summary.txt SHA-256 {sha})", text)
+        self.assertIn("1. Run 355 is followed by a 6264 ms stall.", text)
+        self.assertIn("canonical question exit code: 0; answered: True", text)
+        script = self.canonical_scripts[0]
+        self.assertIn(r"$summary = 'C:\canonical\summary.txt'", script)
+        self.assertIn(f"if ($sha -ne '{sha}')", script)
+        self.assertIn(f"$prompt = '{persona.CANONICAL_PROMPT}' + [char]10 + [IO.File]::ReadAllText($summary)", script)
+        self.assertIn("--model 'qwen3:8b' --ollama 'http://workstation.example:11435' --prompt $prompt\nexit $LASTEXITCODE", script)
+        self.assertLess(script.index("Get-FileHash"), script.index("ollamaMcpBridge.js"))
+
+    def test_a_canonical_hash_mismatch_or_an_empty_answer_fails(self):
+        self.cfg["persona_canonical"] = True
+        make_canonical(self.cfg_path)
+        for reply in ((3, "canonical: summary.txt SHA-256 0000 differs from the manifest; close the sandbox and run again", ""),
+                      (0, "canonical: summary.txt SHA-256 x matches the manifest\n\n", "")):
+            self.lines.clear()
+            self.open = False
+            self.canonical_reply = reply
+            self.assertEqual(self.persona(), 1, reply)
+            self.assertIn("answered: False", "\n".join(self.lines))
+            self.assertEqual(self.lines[-1], "RESULT: FAIL")
+
+    def test_the_canonical_prompt_survives_powershell_quoting(self):
+        for character in ("'", '"', "\\", "\n"):
+            self.assertNotIn(character, persona.CANONICAL_PROMPT)
 
     def test_expired_asset_redirect_is_retried_from_original_url_then_persona_passes(self):
         f = self.files[0]

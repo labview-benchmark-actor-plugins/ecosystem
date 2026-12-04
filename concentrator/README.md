@@ -11,6 +11,7 @@ installed.
 | `ecosystem-status.cmd serve [--port N]` | Serves `/` (the page, reloads every 60 s), `/status.json` and `/openapi.json` on `127.0.0.1`. Only the first status read waits for collection. After 60 s a read returns the last document and starts one background refresh; its replacement is available on a later read. |
 | `ecosystem-status.cmd stop` | Stops the server this configuration started (recorded with a random stop token in `status\server.json`); no other process is touched |
 | `ecosystem-status.cmd shortcuts [--remove]` | Writes (or removes) the Start Menu and Startup entries from the configuration |
+| `ecosystem-status.cmd canonical --run DIR --verdict FILE --dett-events FILE [--utc-offset +HH:MM]` | Builds the persona's [canonical folder](#canonical-capture) from one capture |
 
 From a checkout, `python -m concentrator <command>` does the same.
 
@@ -28,8 +29,9 @@ The installer is per user: it never asks for administrator rights and writes onl
 3. To update, run a newer installer over the old one: it stops the running server, replaces every file, rewrites the entries (which is
    how the laptop Open WebUI entry point follows the configuration) and starts the server again.
 4. To uninstall, use *Installed apps* or `uninstall.exe /S` in the install folder. It stops the server, then removes the program, the
-   entries, the generated `.wsb`, the status files, the sandbox kit cache (`%LOCALAPPDATA%\Ecosystem\sandbox-kit`) and the sandbox
-   exchange folder (`%LOCALAPPDATA%\Ecosystem\sandbox-exchange`). Your `concentrator.json` and the `secrets` folder (the sandbox key
+   entries, the generated `.wsb`, the status files, the sandbox kit cache (`%LOCALAPPDATA%\Ecosystem\sandbox-kit`), the sandbox
+   exchange folder (`%LOCALAPPDATA%\Ecosystem\sandbox-exchange`) and the [canonical folder](#canonical-capture)
+   (`%LOCALAPPDATA%\Ecosystem\canonical`). Your `concentrator.json` and the `secrets` folder (the sandbox key
    `%LOCALAPPDATA%\Ecosystem\secrets\sandbox_ed25519`) stay; delete `secrets` by hand if you no longer want the key.
 
 The Start Menu folder *Ecosystem* gets:
@@ -106,6 +108,7 @@ the installer starts no server, not even from a real install's Startup entry.
 | `serve_port` | The local port, 1024–65535 (default 8765) |
 | `persona_ollama_url` | Optional; the Ollama the persona uses (e.g. `http://<workstation>:11435`); default `workstation_owui_url`'s host with `workstation_ollama_port` |
 | `persona_model` | Optional; the persona's model (default `qwen3:8b`) |
+| `persona_canonical` | Optional; `true` maps the [canonical folder](#canonical-capture) into the sandbox and asks the persona about it (default `false`) |
 | `display` | `full` (default) or `public`: `public` shows the [public view](#public-view) on every surface: the page, `status.json`, the files and the command line |
 | `public_aliases` | Optional; `{"owner/repo": {"name": "...", "abstract": "..."}}`: in the public view, the repository shows as `name`, with `abstract` (optional, one line) beside it; see [private repositories](#private-repositories-in-the-public-view) |
 
@@ -124,6 +127,7 @@ also maps:
 | The VS Code program folder | `C:\Tools\VSCode` | read-only |
 | The Node program folder | `C:\Tools\node` | read-only |
 | `%LOCALAPPDATA%\Ecosystem\sandbox-exchange` | `C:\exchange` | read-write |
+| `%LOCALAPPDATA%\Ecosystem\canonical`, only while `persona_canonical` is `true` | `C:\canonical` | read-only |
 
 Nothing else is mapped: the laptop holds customer data. A folder that is a drive root, a whole profile, `Program Files`, Windows or
 TEMP, or that contains the `Ecosystem` data folder, is never mapped. The logon script then checks every kit file against the manifest,
@@ -146,7 +150,43 @@ The Workstation entry never downloads; the persona entry does.
    changed (for example after an upgrade) the run says "close the sandbox and run again; kit scripts changed" and fails.
 4. Over SSH, runs the bridge self-test and the prompt "Show the benchmark series" with `persona_model`, then compares the viewer's
    `seriesHash` with a direct `get_benchmark_series` call.
-5. Prints the sandbox IP, both receipts, the match line and `RESULT: PASS` or `RESULT: FAIL`, then waits for Enter.
+5. With `persona_canonical`, checks `C:\canonical\summary.txt` in the sandbox against the SHA-256 in the canonical folder's
+   `manifest.json`, then asks the persona for up to three findings about it (see [Canonical capture](#canonical-capture)) and prints
+   the answer. A missing or changed file, a failed bridge run or an empty answer fails the run.
+6. Prints the sandbox IP, both receipts, the match line and `RESULT: PASS` or `RESULT: FAIL`, then waits for Enter.
+
+## Canonical capture
+
+The operator declared one LabVIEW Benchmark Actor capture canonical, so that the persona can find problems in its source
+(ecosystem#24; approved item by item on ecosystem discussion #25: D1, D2 (a), D3b). `canonical` builds its derived files on the laptop,
+in `%LOCALAPPDATA%\Ecosystem\canonical`:
+
+```
+ecosystem-status.cmd canonical --run <capture run folder> --verdict <stage6-verdict.json> --dett-events <dett-events.json>
+```
+
+`--run` is the capture's run folder: `resources.jsonl`, `gpu.jsonl`, and in `NITraces` exactly one DETT `.det` and exactly one NI I/O
+Trace `.xml` export (any other file there is ignored). `--dett-events` is what the Benchmark Actor's
+`experiments/dett-timing/dett-events.mjs` printed for that `.det` (`node dett-events.mjs <trace.det>`); it must have read the whole
+`.det`, which the build checks against the file's size. `--utc-offset` is the laptop clock's offset during the capture (default: this
+PC's at the first DETT event).
+
+| File | Holds |
+|---|---|
+| `dett-events.json` | Each DETT event's index, event type and subtype, thread and call chain IDs, and time (`timeStamp`, `epochUs`, `epochMs`) |
+| `ni-io-trace-calls.jsonl` | Each NI I/O Trace call's type, name, thread ID, VISA resource name (`COMn` or `ASRLn::INSTR`, otherwise null), status, and start and end time |
+| `stage6-verdict.json` | The capture's stage 6 verdict, unchanged |
+| `resources.jsonl` | CPU and disk busy, RAM in use and each disk's read and write MB/s; each disk is named by its position (0, 1, ...) |
+| `gpu.jsonl` | Each GPU's utilization, memory, power and temperature |
+| `summary.txt` | The persona's question material: counts, times and percentiles computed from the files above only; each line names its file and the SHA-256 of that file's source |
+| `manifest.json` | Every file's size and SHA-256, and the name, size and SHA-256 of the source it came from |
+
+The verdict is copied byte for byte once it is checked to be a stage 6 verdict that holds no path. From every other source only these
+keys are kept, and every kept value must be a number or a plain token, so no path, machine or application name, window title,
+process ID or serial buffer reaches the folder. A source that is missing, has another form, or holds anything else stops the build
+with `CanonicalError` and leaves the previous folder as it was. With `"persona_canonical": true`, the folder is mapped read-only into
+the sandbox and the persona's answer goes to `persona_model` on the workstation's Ollama (D2 (a)); a finding cites the source SHA-256
+from the summary.
 
 ## Open WebUI tool
 
@@ -231,7 +271,7 @@ Keep the aliases and abstracts in your local `concentrator.json` only.
 From a clean checkout of the commit to release (the folder name is the first 12 hex digits of that commit):
 
 ```
-python -m concentrator.kit build --out kit-concentrator\<12-hex commit> --release-tag concentrator-v0.2.0
+python -m concentrator.kit build --out kit-concentrator\<12-hex commit> --release-tag concentrator-v0.3.0
 python -m concentrator.kit verify kit-concentrator\<12-hex commit>
 ```
 
