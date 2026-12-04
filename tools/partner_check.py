@@ -37,17 +37,18 @@ RAW = re.compile(rb":[0-7]{6} (?P<mode>[0-7]{6}) [0-9a-f]+ (?P<blob>[0-9a-f]+) (
 REGULAR, SYMLINK, SUBMODULE = ("100644", "100755"), "120000", "160000"
 STATUS = {"A": "added", "D": "deleted", "T": "type changed"}
 OCTET = r"(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])"
-IPV4, IPV6 = "an IPv4 address", "an IPv6 address"
+URL, IPV4, IPV6 = "a URL", "an IPv4 address", "an IPv6 address"
 # Each pattern starts at a fixed prefix or at the start of a run, so a crafted file cannot make a scan quadratic.
 DETECTORS = (
-    ("a URL", re.compile(r"(?<=[A-Za-z0-9+.-])://|www\.[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", re.I)),
+    (URL, re.compile(r"(?<=[A-Za-z0-9+.-])://|www\.[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", re.I)),
     ("a GitHub token", re.compile(r"gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}")),
     ("a GitLab token", re.compile(r"glpat-[A-Za-z0-9_-]{20,}")),
     ("an AWS access key", re.compile(r"(?:AKIA|ASIA)[A-Z0-9]{16}")),
     ("a Slack token", re.compile(r"xox[a-z]-[A-Za-z0-9-]{10,}")),
     ("a private key", re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----")),
     ("an e-mail address", re.compile(
-        r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9-])")),
+        r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*"
+        r"\.(?:[A-Za-z]{2,}|[Xx][Nn]--[A-Za-z0-9-]+)(?![A-Za-z0-9-])")),
     (IPV4, re.compile(rf"(?<![0-9A-Za-z_.]){OCTET}(?:\.{OCTET}){{3}}(?![0-9A-Za-z_]|\.[0-9])")),
 )
 IPV6_WORD = re.compile(r"(?<![0-9A-Za-z_.:])[0-9A-Fa-f.:]{2,45}(?![0-9A-Za-z_.:])")
@@ -123,7 +124,8 @@ def scan(text):
                 found.append((m.start(), m.end(), kind))
     for m in IPV6_WORD.finditer(text):
         word = m.group().strip(".")
-        if word.count(":") >= 2 and word.strip(":") and (is_ipv6(word) or is_ipv6(word.removesuffix(":"))):
+        # Of the words with only colons, :: is the unspecified address, and ::: is a Markdown fence, not :: and a colon.
+        if word.count(":") >= 2 and (word.strip(":") or word == "::") and (is_ipv6(word) or is_ipv6(word.removesuffix(":"))):
             found.append((m.start(), m.end(), IPV6))
     return sorted(found)
 
@@ -137,12 +139,13 @@ def texts(data):
 
 
 def shown(path):
-    """The path as a JSON string, so that no character can start a workflow command, with any finding withheld."""
+    """The path as a JSON string, so that no character can start a workflow command, with any finding withheld. The URL
+    pattern matches only a URL's start, so a URL is withheld to the end of the path, with its query string."""
     parts, at = [], 0
-    for start, end, _kind in scan(path):
+    for start, end, kind in scan(path):
         if start >= at:
             parts += [path[at:start], "<withheld>"]
-        at = max(at, end)
+        at = max(at, len(path) if kind == URL else end)
     return json.dumps("".join(parts) + path[at:])
 
 
