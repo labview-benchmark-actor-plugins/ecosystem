@@ -4,10 +4,10 @@
   "files": [
     {
       "role": "vsix",
-      "name": "labview-benchmark-actor-1.6.7.vsix",
-      "url": "https://github.com/svelderrainruiz/labview-benchmark-actor/releases/download/ext-v1.6.7/labview-benchmark-actor-1.6.7.vsix",
-      "size": 173617,
-      "sha256": "eabe35d3941bc363b324eea0580abc1b884c188bdabece0ea240eb2a978af622"
+      "name": "labview-benchmark-actor-2.0.1.vsix",
+      "url": "https://github.com/svelderrainruiz/labview-benchmark-actor/releases/download/ext-v2.0.1/labview-benchmark-actor-2.0.1.vsix",
+      "size": 303839,
+      "sha256": "dcfdadf80e6824ac6b478955c84539931948d2cfda249d135f898cd1e32a2189"
     },
     {
       "role": "openssh",

@@ -64,9 +64,9 @@ list is the inspection record of its test case, INST-TC-048 ([test plan](docs/in
 
 ## The operator's own run (INST-REQ-097)
 
-The operator is partner 0. After the LabVIEW Benchmark Actor 2.0.0 is published, the operator runs the partner choice
+The operator is partner 0. After the LabVIEW Benchmark Actor 2.0.1 is published, the operator runs the partner choice
 on the laptop and replies under item K6 of labview-benchmark-actor discussion #151 with the result: VS Code shows
-LabVIEW Benchmark Actor 2.0.0, and the concentrator's configuration, server and Startup entry are unchanged. For the
+LabVIEW Benchmark Actor 2.0.1, and the concentrator's configuration, server and Startup entry are unchanged. For the
 partner choice, this check replaces the footprint check of INST-TC-051, which was written for the Runner installer: one
 folder, one service, one uninstall entry.
 
