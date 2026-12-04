@@ -20,8 +20,9 @@ labview-benchmark-actor discussion #151 and on
    - `stage6-verdict.json`, the verdict that `experiments/dett-timing/crosscheck.mjs` of the LabVIEW Benchmark Actor
      prints; it holds aggregates only;
    - the DETT trace `.det` from the capture run folder, only if the partner agrees. It holds the full path of every VI
-     that DETT traced and names the traced machine, `localhost` for a trace on the same PC, so the partner first
-     checks in DETT that no traced path shows a user name.
+     that DETT traced and names the traced machine, which is `localhost` when DETT traces LabVIEW on the same PC. The
+     partner first checks in DETT that no traced path shows a user name; a `.det` that names any other machine is left
+     out.
 
    Apart from the VI paths in the `.det`, the pull request never carries frames, `capture.json`, `resources.jsonl`,
    paths, host names or user names.
@@ -32,7 +33,8 @@ labview-benchmark-actor discussion #151 and on
      editing them, and commits them unchanged under `partners/<login>/`: the `.det` as it comes out of the zip, so
      that the check below reads it. The commit names the partner as co-author. The pull request's description lists
      each file's size and SHA-256, the zip's as well, and the link to the comment it came from. If a file fails a
-     check, the commander asks for a corrected file on the kickoff issue; a `.det` that fails the scan is left out.
+     check, the commander asks for a corrected file on the kickoff issue; a `.det` that fails the scan or names a
+     machine other than `localhost` is left out.
      The commander posts the pull request's link on the kickoff issue. Attachments are public as soon as they are
      posted, so the limits above apply to them too. The operator chose this way on 2026-12-04 for suresh06-lv, who
      works on projectbuddy.
@@ -65,8 +67,9 @@ replaces it.
 
 [`.github/CODEOWNERS`](.github/CODEOWNERS) makes the operator the code owner of every file. The check runs the pull
 request's own workflow and script, so the operator's code-owner review is what stops a pull request that changes
-them. A carried pull request's author is the commander's GitHub App, a bot, so the check scans its files but does not
-hold it to the folder; the code-owner review confirms that it adds only `partners/<login>/`.
+them. A carried pull request's author is the commander's GitHub App, a bot, so the check scans the files it adds or
+changes under `partners/` but holds it neither to the folder nor to regular files; the code-owner review confirms that
+each of its commits adds only regular files under `partners/<login>/`.
 
 ## Before the first partner (INST-REQ-059)
 
