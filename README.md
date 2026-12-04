@@ -32,7 +32,15 @@ checks pass. Failed claims get exactly one feedback round, and the run reports i
 Copilot billing, workstation and laptop health, and requirement counts. It serves them on `127.0.0.1` as a page and as
 an Open WebUI user tool server, and writes the Start Menu entries, including a Windows Sandbox session to the
 workstation's Open WebUI. Its per-user installer, `concentrator-installer.exe`, is released under the tag series
-`concentrator-vX.Y.Z` (SyRS section 10). [`concentrator/README.md`](concentrator/README.md) has the details.
+`concentrator-vX.Y.Z` (SyRS section 10). The installer's partner choice (`/S /PARTNER` when silent) installs only the
+pinned LabVIEW Benchmark Actor into VS Code. [`concentrator/README.md`](concentrator/README.md) has the details.
+
+## Partners
+
+[`PARTNERS.md`](PARTNERS.md) says how a partner joins: a kickoff issue on this repository, the concentrator installer's
+partner choice, and a pull request from a fork that adds only `partners/<login>/`, filled in from
+[`partners/_template/`](partners/_template/intake.md) (SyRS section 11). [`.github/CODEOWNERS`](.github/CODEOWNERS)
+makes the operator the code owner of every file.
 
 ## Get the installer
 
@@ -85,15 +93,20 @@ a checkout:
 python3 -m unittest discover -s tests -t . -v
 ```
 
-The tests under `tests/test_installer_guest_*.py` and `tests/test_build_windows_task.py` run PowerShell scripts and
-are skipped when `pwsh` is not on `PATH`. The 19 tests that run `makensis` are skipped when it is not on
-`PATH`.
+The tests under `tests/test_installer_guest_*.py` and `tests/test_build_windows_task.py`, and the script tests of
+`tests/test_concentrator_partner.py`, run PowerShell scripts and are skipped when `pwsh` is not on `PATH`. The 19 tests
+that run `makensis` are skipped when it is not on `PATH`.
 
 CI (`.github/workflows/ci.yml`, check `unit tests`) runs the same command on a runner without `makensis`, so those 19
 are skipped there. It then runs `python3 -m installer.footprint check`, `python3 -m installer.schema check` and
 `python3 -m installer.build check`, installs `makensis` (Ubuntu package `nsis`) and compiles
 `installer/nsis/main.nsi` with warnings as errors, once as is and once with the test-only engine override, and then
 `concentrator/nsis/concentrator.nsi` with warnings as errors.
+
+On a pull request, CI's `partner files` check runs `tools/partner_check.py` on each of the pull request's commits: no
+commit of a partner's pull request may change a path outside `partners/<login>/`, no file that a commit adds or
+changes under `partners/` may hold a URL, an access token, a private key, an e-mail address or an IP address, and a
+pull request holds no merge commit ([`PARTNERS.md`](PARTNERS.md)).
 
 ## How a kit is built
 

@@ -1,10 +1,11 @@
 ; The ecosystem concentrator's per-user installer (ecosystem-control#491, J1). It never asks for elevation: it writes only into the
 ; user's own profile and HKCU. A newer version installed over an older one replaces every file, then rewrites the entry points (J3).
+; The partner choice (/PARTNER when silent) installs only the pinned LabVIEW Benchmark Actor VSIX into VS Code, and nothing else.
 ; Build: python -m concentrator.kit build --out kit-concentrator\<12-hex commit> (pinned NSIS 3.10 of installer/pins.json).
 Unicode true
 RequestExecutionLevel user
 !ifndef VERSION
-  !define VERSION "0.1.4"
+  !define VERSION "0.2.0"
 !endif
 !ifdef OUTFILE
   OutFile "${OUTFILE}"
@@ -31,21 +32,30 @@ VIAddVersionKey /LANG=0 "FileDescription" "${PRODUCT} per-user installer"
 VIAddVersionKey /LANG=0 "LegalCopyright" "BSD Zero Clause License (see LICENSE)"
 
 !include "LogicLib.nsh"
+!include "nsDialogs.nsh"
+!include "Sections.nsh"
 
-Page directory
+Var Partner
+Var ChoiceFull
+Var ChoicePartner
+
+Page custom Page_choice Page_choice_Leave
+Page directory Page_directory_Pre
 Page instfiles
 UninstPage uninstConfirm
 UninstPage instfiles
 
 Function .onInit
   SetShellVarContext current
+  Call Partner_ReadCmdline
+  Call Choice_Apply
 FunctionEnd
 
 Function un.onInit
   SetShellVarContext current
 FunctionEnd
 
-Section "Install"
+Section "Install" SecFull
   SetOverwrite on
   ; A server from an older version keeps running its old code; stop it before its files are replaced.
   ${If} ${FileExists} "$INSTDIR\ecosystem-status.cmd"
@@ -129,3 +139,126 @@ Section "Uninstall"
   RMDir "$INSTDIR"
   DeleteRegKey HKCU "${UNINST_KEY}"
 SectionEnd
+
+; The partner choice (labview-benchmark-actor discussion #151, K1). It works only in the plug-ins folder, which the installer deletes
+; when it ends: it writes nothing under the install folder, no registry value, uninstaller, shortcut or Startup entry, and it starts
+; or stops no server. It comes after the other sections because Choice_Apply needs both section indexes.
+Section /o "-Partner" SecPartner
+  Call Partner_Install
+SectionEnd
+
+; /PARTNER anywhere after the program path, in any case. ${GetOptions} is not used: it takes an apostrophe for a quote, so a path such
+; as O'Brien would hide the switch and a silent run would install the full concentrator instead.
+Function Partner_ReadCmdline
+  StrCpy $Partner 0
+  StrCpy $0 0
+  StrCpy $1 ""
+  StrCpy $3 0
+  StrCpy $4 0
+  ${Do}
+    StrCpy $2 $CMDLINE 1 $0
+    IntOp $0 $0 + 1
+    StrCpy $5 0
+    ${If} $2 == ""
+      StrCpy $5 1
+    ${ElseIf} $3 == 0
+      ${If} $2 == " "
+      ${OrIf} $2 == "$\t"
+        StrCpy $5 1
+      ${EndIf}
+    ${EndIf}
+    ${If} $5 == 1
+      ${If} $4 > 0
+      ${AndIf} $1 == "/PARTNER"
+        StrCpy $Partner 1
+      ${EndIf}
+      ${If} $1 != ""
+        IntOp $4 $4 + 1
+      ${EndIf}
+      StrCpy $1 ""
+      ${If} $2 == ""
+        ${ExitDo}
+      ${EndIf}
+    ${ElseIf} $2 == '"'
+      IntOp $3 $3 ^ 1
+    ${Else}
+      StrCpy $1 "$1$2"
+    ${EndIf}
+  ${Loop}
+FunctionEnd
+
+Function Choice_Apply
+  ${If} $Partner == 1
+    SectionSetFlags ${SecFull} 0
+    SectionSetFlags ${SecPartner} ${SF_SELECTED}
+  ${Else}
+    SectionSetFlags ${SecFull} ${SF_SELECTED}
+    SectionSetFlags ${SecPartner} 0
+  ${EndIf}
+FunctionEnd
+
+Function Page_choice
+  nsDialogs::Create 1018
+  Pop $0
+  ${If} $0 == "error"
+    Abort
+  ${EndIf}
+  ${NSD_CreateLabel} 0u 0u 100% 20u "Choose what to install, then select Next."
+  Pop $0
+  ${NSD_CreateFirstRadioButton} 0u 24u 100% 12u "Ecosystem Concentrator: the status server and its Start Menu and Startup entries"
+  Pop $ChoiceFull
+  ${NSD_CreateAdditionalRadioButton} 0u 40u 100% 12u "Partner: install LabVIEW Benchmark Actor into VS Code only"
+  Pop $ChoicePartner
+  ${NSD_CreateLabel} 0u 60u 100% 48u "The partner choice starts when you select Next. VS Code must already be installed. It downloads the pinned LabVIEW Benchmark Actor, checks its size and SHA-256, and installs it into VS Code. It writes no concentrator file, entry or setting, and starts or stops no server."
+  Pop $0
+  ${If} $Partner == 1
+    ${NSD_Check} $ChoicePartner
+  ${Else}
+    ${NSD_Check} $ChoiceFull
+  ${EndIf}
+  nsDialogs::Show
+FunctionEnd
+
+Function Page_choice_Leave
+  ${NSD_GetState} $ChoicePartner $0
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy $Partner 1
+  ${Else}
+    StrCpy $Partner 0
+  ${EndIf}
+  Call Choice_Apply
+FunctionEnd
+
+; The partner choice writes nothing under the install folder, so it skips the folder page.
+Function Page_directory_Pre
+  ${If} $Partner == 1
+    Abort
+  ${EndIf}
+FunctionEnd
+
+; Exit codes 20 to 27 are the script's own (concentrator/partner/install-lba.ps1); 28 means Windows PowerShell did not run it to its end.
+Function Partner_Install
+  InitPluginsDir
+  File "/oname=$PLUGINSDIR\install-lba.ps1" "${PKG}\partner\install-lba.ps1"
+  File "/oname=$PLUGINSDIR\sandbox-kit.json" "${PKG}\sandbox-kit.json"
+  DetailPrint "Partner choice: installing the pinned LabVIEW Benchmark Actor into VS Code"
+  nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -InputFormat None -ExecutionPolicy Bypass -File "$PLUGINSDIR\install-lba.ps1" -Manifest "$PLUGINSDIR\sandbox-kit.json"'
+  Pop $0
+  ${If} $0 == 0
+    DetailPrint "LabVIEW Benchmark Actor is installed into VS Code. Reload VS Code to use it."
+    Return
+  ${EndIf}
+  StrCpy $1 $0
+  ${If} $0 == "error"
+    StrCpy $0 28
+  ${ElseIf} $0 < 20
+  ${OrIf} $0 > 27
+    StrCpy $0 28
+  ${EndIf}
+  ${If} $0 == 28
+    DetailPrint "Windows PowerShell did not run the partner script to its end (result $1)."
+  ${EndIf}
+  DetailPrint "LabVIEW Benchmark Actor was not installed (exit code $0). The lines above say why."
+  SetErrorLevel $0
+  Abort "LabVIEW Benchmark Actor was not installed (exit code $0)"
+FunctionEnd
