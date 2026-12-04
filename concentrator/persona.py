@@ -404,9 +404,11 @@ def canonical_folder(cfg, cfg_path, env):
 
 
 def prepare(cfg, cfg_path, env, *, fetch, opener=default_open, run=default_run, which=shutil.which, say=print,
-            manifest=MANIFEST, running=False):
+            manifest=MANIFEST, running=False, canonical_required=True):
     """Writes the one .wsb both entries open. Returns (path, lba, reason): lba is False when the plain v0.1.1 file was written.
-    `running`: a Windows Sandbox is open, so the kit files it maps must not be replaced (see stage)."""
+    `running`: a Windows Sandbox is open, so neither the kit files nor the folders it maps may change (see stage): if they would,
+    this stops and asks for the sandbox to be closed. `canonical_required`: False for the Workstation entry, which then opens the
+    sandbox without the canonical folder when that folder cannot be mapped, instead of failing."""
     url = cfg.get("workstation_owui_url")
     if not shortcuts.safe_url(url):
         raise PersonaError("workstation_owui_url must be a plain http(s) URL")
@@ -427,11 +429,20 @@ def prepare(cfg, cfg_path, env, *, fetch, opener=default_open, run=default_run, 
     if reason:
         write_if_changed(wsb, shortcuts.wsb_xml(url).encode("utf-8"))
         return wsb, False, reason
-    folder, _ = canonical_folder(cfg, cfg_path, env)
+    try:
+        folder, _ = canonical_folder(cfg, cfg_path, env)
+    except PersonaError as e:
+        if canonical_required:
+            raise
+        say(f"opening the sandbox without the canonical folder: {' '.join(str(e).split())}")
+        folder = None
     _, pub = ensure_key(config.secrets_dir(cfg_path), env, run)
+    xml = lba_wsb_xml(url, kit, code, node, exchange, folder).encode("utf-8")
+    if running and wsb.is_file() and wsb.read_bytes() != xml:
+        raise PersonaError("close the sandbox and run again; the folders it maps changed, and the open sandbox maps the old ones")
     stage(kit, pub, manifest, running)
     exchange.mkdir(parents=True, exist_ok=True)
-    write_if_changed(wsb, lba_wsb_xml(url, kit, code, node, exchange, folder).encode("utf-8"))
+    write_if_changed(wsb, xml)
     return wsb, True, ""
 
 
@@ -441,11 +452,13 @@ def sandbox_exe(env):
 
 def open_sandbox(cfg, cfg_path, env=None, *, launch=default_launch, processes=None, run=default_run, which=shutil.which,
                  say=print, manifest=MANIFEST):
-    """The "Workstation Open WebUI (Sandbox)" entry: never downloads; without the kit it opens the v0.1.1 sandbox."""
+    """The "Workstation Open WebUI (Sandbox)" entry: never downloads; without the kit it opens the v0.1.1 sandbox, and without a
+    canonical folder it opens the sandbox without that mapping."""
     env = os.environ if env is None else env
     processes = processes or (lambda: default_processes(env))
     running = sandbox_open(processes)
-    wsb, lba, reason = prepare(cfg, cfg_path, env, fetch=False, run=run, which=which, say=say, manifest=manifest, running=running)
+    wsb, lba, reason = prepare(cfg, cfg_path, env, fetch=False, run=run, which=which, say=say, manifest=manifest, running=running,
+                               canonical_required=False)
     say(f"wrote {wsb} ({'with the LBA kit' if lba else 'Open WebUI only: ' + reason})")
     if lba and not running:
         clear_exchange(config.sandbox_exchange_dir(cfg_path))

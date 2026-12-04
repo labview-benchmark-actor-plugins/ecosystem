@@ -446,11 +446,12 @@ class TestShortcuts(unittest.TestCase):
                        canonical_dir, canonical_dir.with_name("canonical.new")):
             folder.mkdir()
             (folder / "file").write_text("x", encoding="utf-8")
+        canonical_dir.with_name("canonical.lock").write_bytes(b"")
         done = shortcuts.remove(self.cfg_path, self.env)
-        self.assertEqual(len([d for d in done if d.startswith("removed")]), 15)
+        self.assertEqual(len([d for d in done if d.startswith("removed")]), 16)
         self.assertFalse(self.menu.exists())
         self.assertEqual(list(self.startup.iterdir()), [])
-        # The kit cache, the exchange and the canonical folder go; the configuration and the sandbox key stay.
+        # The kit cache, the exchange, the canonical folder and its build lock go; the configuration and the sandbox key stay.
         self.assertEqual(sorted(p.name for p in self.cfg_path.parent.iterdir()), ["concentrator.json", "secrets"])
         self.assertTrue((config.secrets_dir(self.cfg_path) / "file").is_file())
 
@@ -497,6 +498,7 @@ class TestNsis(unittest.TestCase):
         self.assertNotRegex(self.text, r"(Delete|RMDir)[^\n]*secrets")
         removed = re.findall(r'RMDir /r "\$LOCALAPPDATA\\Ecosystem([^"]*)"', self.text)
         self.assertEqual(removed, ["\\sandbox-kit", "\\sandbox-exchange", "\\canonical"])
+        self.assertIn('Delete "$LOCALAPPDATA\\Ecosystem\\canonical.lock"', self.text)
 
     def test_stops_the_server_before_its_files_change(self):
         install, uninstall = self.text.split('Section "Install"')[1].split('Section "Uninstall"')

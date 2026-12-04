@@ -203,16 +203,16 @@ def refresh(cfg, cfg_path, env=None, ps=default_ps):
 
 
 def remove(cfg_path, env=None):
-    """Removes every entry and every generated file, the sandbox kit, the exchange and the canonical folder; the configuration and
-    secrets stay."""
+    """Removes every entry and every generated file, the sandbox kit, the exchange and the canonical folder and its build lock; the
+    configuration and secrets stay."""
     env = os.environ if env is None else env
     data = Path(cfg_path).parent
     menu, startup = start_menu_dir(env), startup_dir(env)
     done = []
-    for path in (menu / STATUS_NAME, menu / LAPTOP_NAME, menu / SANDBOX_NAME, menu / PERSONA_NAME, startup / STARTUP_NAME,
-                 data / WSB_NAME):
-        _remove(path, done)
     canonical = config.canonical_dir(cfg_path)
+    for path in (menu / STATUS_NAME, menu / LAPTOP_NAME, menu / SANDBOX_NAME, menu / PERSONA_NAME, startup / STARTUP_NAME,
+                 data / WSB_NAME, canonical.with_name(canonical.name + ".lock")):
+        _remove(path, done)
     for folder in (config.sandbox_kit_dir(cfg_path), config.sandbox_exchange_dir(cfg_path), canonical,
                    canonical.with_name(canonical.name + ".new"), canonical.with_name(canonical.name + ".old")):
         if folder.is_dir() and not folder.is_symlink():

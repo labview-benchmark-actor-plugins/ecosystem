@@ -1,12 +1,15 @@
 """The Benchmark Actor persona entry (ecosystem-control#498): the pinned kit, the generated .wsb, the key and the persona run.
-Windows Sandbox, ssh, ssh-keygen and the network are fakes; nothing here starts a process or opens a connection."""
+Windows Sandbox, ssh, ssh-keygen and the network are fakes; nothing here opens a connection, and the only process started is a local
+PowerShell, when one is installed, running the canonical summary check."""
 import base64
 import hashlib
 import io
 import json
 import os
 import re
+import shutil
 import ssl
+import subprocess
 import tempfile
 import unittest
 import urllib.error
@@ -299,6 +302,19 @@ class TestOpenSandbox(Base):
         self.assertEqual(launched, [[str(Path(self.env["SystemRoot"]) / "System32" / "WindowsSandbox.exe"), str(wsb)]])
         self.assertEqual(wsb.read_bytes(), shortcuts.wsb_xml(WS_URL).encode("utf-8"))
 
+    def test_persona_canonical_without_a_built_folder_opens_the_sandbox_without_it(self):
+        self.cache_kit()
+        self.cfg["persona_canonical"] = True
+        launched, said = [], []
+        rc = persona.open_sandbox(self.cfg, self.cfg_path, self.env, launch=launched.append, processes=set, run=self.keygen,
+                                  which=self.which, say=said.append, manifest=self.manifest)
+        wsb = self.cfg_path.parent / shortcuts.WSB_NAME
+        self.assertEqual((rc, launched), (0, [[str(Path(self.env["SystemRoot"]) / "System32" / "WindowsSandbox.exe"), str(wsb)]]))
+        sandbox_folders = [m.findtext("SandboxFolder") for m in ET.fromstring(wsb.read_text(encoding="utf-8")).iter("MappedFolder")]
+        self.assertEqual(sandbox_folders, [r"C:\kit", r"C:\Tools\VSCode", r"C:\Tools\node", r"C:\exchange"])
+        self.assertTrue(any(line.startswith("opening the sandbox without the canonical folder: persona_canonical is true")
+                            for line in said), said)
+
     def test_cli_wires_the_sandbox_and_persona_commands(self):
         self.cfg_path.write_text(json.dumps({"workstation_owui_url": WS_URL}), encoding="utf-8")
         seen, paused = [], []
@@ -404,17 +420,58 @@ class TestPersonaRun(Base):
         self.assertIn("--model 'qwen3:8b' --ollama 'http://workstation.example:11435' --prompt $prompt\nexit $LASTEXITCODE", script)
         self.assertLess(script.index("Get-FileHash"), script.index("ollamaMcpBridge.js"))
 
-    def test_a_canonical_hash_mismatch_or_an_empty_answer_fails(self):
+    def test_a_canonical_hash_mismatch_an_empty_answer_or_a_failed_bridge_fails(self):
         self.cfg["persona_canonical"] = True
         make_canonical(self.cfg_path)
-        for reply in ((3, "canonical: summary.txt SHA-256 0000 differs from the manifest; close the sandbox and run again", ""),
-                      (0, "canonical: summary.txt SHA-256 x matches the manifest\n\n", "")):
+        for reply, answered in (
+                ((3, "canonical: summary.txt SHA-256 0000 differs from the manifest; close the sandbox and run again", ""), False),
+                ((0, "canonical: summary.txt SHA-256 x matches the manifest\n\n", ""), False),
+                ((1, "canonical: summary.txt SHA-256 x matches the manifest\nsome text", ""), True)):
             self.lines.clear()
             self.open = False
             self.canonical_reply = reply
             self.assertEqual(self.persona(), 1, reply)
-            self.assertIn("answered: False", "\n".join(self.lines))
+            self.assertIn(f"canonical question exit code: {reply[0]}; answered: {answered}", "\n".join(self.lines))
             self.assertEqual(self.lines[-1], "RESULT: FAIL")
+
+    @unittest.skipUnless(shutil.which("powershell") or shutil.which("pwsh"), "needs PowerShell")
+    def test_the_canonical_check_exits_4_when_the_summary_is_missing_and_3_when_it_differs(self):
+        summary = self.dir / "summary.txt"
+        summary.write_bytes(b"the summary\n")
+        sha = hashlib.sha256(b"the summary\n").hexdigest()
+        script = persona.canonical_command("qwen3:8b", "http://workstation.example:11435", sha)
+        check = script[:script.index("$prompt")].replace(f"{persona.SANDBOX_CANONICAL}\\{canonical.SUMMARY}", str(summary))
+        ps1 = self.dir / "check.ps1"
+        ps1.write_text(check, encoding="utf-8")
+        clean = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+
+        def run():
+            done = subprocess.run([shutil.which("powershell") or shutil.which("pwsh"), "-NoProfile", "-NonInteractive",
+                                   "-ExecutionPolicy", "Bypass", "-File", str(ps1)], capture_output=True, text=True, timeout=120,
+                                  env=clean)
+            return done.returncode, done.stdout
+        self.assertEqual(run(), (0, f"canonical: summary.txt SHA-256 {sha} {persona.CANONICAL_MATCH}\n"))
+        summary.write_bytes(b"another summary\n")
+        rc, text = run()
+        self.assertEqual(rc, 3, text)
+        self.assertIn("differs from the manifest; close the sandbox and run again", text)
+        summary.unlink()
+        rc, text = run()
+        self.assertEqual(rc, 4, text)
+        self.assertIn("is missing in this sandbox; close the sandbox and run again", text)
+
+    def test_attaching_after_the_mapped_folders_changed_fails_plainly_and_rewrites_nothing(self):
+        self.prepare()
+        wsb = self.cfg_path.parent / shortcuts.WSB_NAME
+        before = wsb.read_bytes()
+        self.cfg["persona_canonical"] = True
+        make_canonical(self.cfg_path)
+        self.exchange.mkdir(parents=True, exist_ok=True)
+        rc = self.persona(processes=lambda: {"WindowsSandbox.exe"})
+        self.assertEqual(rc, 1)
+        self.assertIn("close the sandbox and run again; the folders it maps changed", "\n".join(self.lines))
+        self.assertEqual(wsb.read_bytes(), before)
+        self.assertEqual((self.launched, self.ssh), ([], []))
 
     def test_the_canonical_prompt_survives_powershell_quoting(self):
         for character in ("'", '"', "\\", "\n"):

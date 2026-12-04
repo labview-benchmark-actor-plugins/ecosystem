@@ -3,21 +3,33 @@
 The operator approved each derived file on ecosystem discussion #25 (D1, D2 (a), D3b): the DETT events as the Benchmark Actor's
 `dett-events.mjs` prints them from the run's `.det`, `stage6-verdict.json`, `resources.jsonl` with each disk named by its position,
 `gpu.jsonl`, and the calls of the run's NI I/O Trace `.xml` export with only their type, name, thread ID, VISA resource name, status
-and start and end time. Each derived file keeps only listed keys, and every kept value must be a number or a plain token, so no path,
-machine or application name, window title, process ID or serial buffer reaches the folder; anything else stops the build.
+and start and end time. Each derived file except the verdict keeps only listed keys, and every kept value must be a number or a plain
+token. The verdict is copied as it is, after every field is checked to be one a stage 6 verdict has and every text to be one it can
+hold. So no path, machine or application name, window title, process ID or serial buffer reaches the folder; anything else stops the
+build. Sources are named by fixed labels, and the run folder must be the Benchmark Actor's `run-<UUID>`, so no file name reaches it.
+
+The DETT events are what `dett-events.mjs` printed, checked event by event against the `.det`'s own MessageInformation records.
 
 `summary.txt` is the persona's question material: counts and times computed from the derived files alone. `manifest.json` lists
 every file with its size and SHA-256 and the size and SHA-256 of the canonical source it came from, so a finding cites the source.
 """
+import contextlib
 import hashlib
 import json
 import math
 import re
 import shutil
+import struct
 import xml.etree.ElementTree as ET
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
+    import fcntl
 
 MANIFEST = "manifest.json"
 SUMMARY = "summary.txt"
@@ -36,19 +48,64 @@ RESOURCE_KEYS = ("ms", "cpuPct", "diskPct", "ramMb")
 DISK_KEYS = ("readMBs", "writeMBs")
 GPU_KEYS = ("index", "utilizationPct", "memoryUsedMb", "memoryTotalMb", "powerW", "temperatureC")
 RESOURCE_PARAMETERS = ("VISA resource name", "rsrcName")
-VISA_RESOURCE = re.compile(r"^(COM\d{1,3}|ASRL\d{1,3}::INSTR)$")
-TOKEN = re.compile(r"^[A-Za-z][A-Za-z0-9 _-]{0,63}$")
-STATUS = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
-THREAD = re.compile(r"^0x[0-9A-Fa-f]{1,16}$")
-TIME_OF_DAY = re.compile(r"^([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(?:\.(\d{1,6}))?$")
-TIMESTAMP = re.compile(r"^\d{1,29}(\.\d{1,28})?$")
-DIGITS = re.compile(r"^\d{1,20}$")
-FILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,99}$")
-OFFSET = re.compile(r"^([+-])(0\d|1[0-4]):([0-5]\d)$")
-LOCAL_PATH = re.compile(r"\\|[A-Za-z]:/")
-SUMMARY_TEXT = re.compile(r"^[ -!#-\[\]-~\n]*$")  # printable ASCII and newlines, without a double quote or a backslash
+VISA_RESOURCE = re.compile(r"^(COM\d{1,3}|ASRL\d{1,3}::INSTR)\Z")
+TOKEN = re.compile(r"^[A-Za-z][A-Za-z0-9 _-]{0,63}\Z")
+STATUS = re.compile(r"^[A-Z][A-Z0-9_]{0,63}\Z")
+THREAD = re.compile(r"^0x[0-9A-Fa-f]{1,16}\Z")
+TIME_OF_DAY = re.compile(r"^([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(?:\.(\d{1,6}))?\Z")
+TIMESTAMP = re.compile(r"^\d{1,29}(\.\d{1,28})?\Z")
+DIGITS = re.compile(r"^\d{1,20}\Z")
+FILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,99}\Z")
+RUN_NAME = re.compile(r"^run-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
+OFFSET = re.compile(r"^([+-])(0\d|1[0-4]):([0-5]\d)\Z")
+SUMMARY_TEXT = re.compile(r"^[ -!#-\[\]-~\n]*\Z")  # printable ASCII and newlines, without a double quote or a backslash
 DAY_US = 86_400_000_000
 CHUNK = 1 << 20
+# Each source by a fixed label, so no file name reaches the folder.
+SOURCE_LABELS = {DETT_EVENTS: "NITraces/*.det", NI_CALLS: "NITraces/*.xml", VERDICT: VERDICT, RESOURCES: RESOURCES, GPU: GPU}
+
+# The DETT message class as the .det defines it (.NET binary serialization, MS-NRBF): its 15 members, 13 primitive and 2 strings,
+# the primitives 4 UInt16 then 9 UInt32. dett-events.mjs reads the same records.
+MESSAGE_MEMBERS = ("eventType", "evtSubType", "threadID", "cpuID", "a", "b", "c", "d", "e", "f", "g", "callChainID", "dataSpaceID",
+                   "description", "TimeStamp")
+MESSAGE_CLASS = (b"\x22DETT.DataServer.MessageInformation" + struct.pack("<i", len(MESSAGE_MEMBERS))
+                 + b"".join(bytes([len(m)]) + m.encode("ascii") for m in MESSAGE_MEMBERS)
+                 + bytes([0] * 13 + [1, 1]) + bytes([14] * 4 + [15] * 9))
+NRBF_CLASS_WITH_MEMBERS_AND_TYPES, NRBF_CLASS_WITH_ID = 0x05, 0x01
+NRBF_STRING, NRBF_REFERENCE, NRBF_NULL = 0x06, 0x09, 0x0A
+
+# Every field a stage 6 verdict (crosscheck.mjs, ext-v2.0.1) has: "number" is a number, true, false or null; "text" a string that
+# must match VERDICT_TEXT at that path; "#" any event-type number. Any other field, or a duplicate one, stops the build.
+NUMBER, TEXT = "number", "text"
+TILE = [NUMBER]
+STATS = {k: NUMBER for k in ("minMs", "p5Ms", "p50Ms", "p95Ms", "maxMs", "spreadMs")}
+VERDICT_SHAPE = {
+    "schema": TEXT, "verdict": TEXT, "reasons": [TEXT], "fps": NUMBER, "fpsSource": TEXT, "frameClock": TEXT,
+    "thresholds": {k: NUMBER for k in ("frameIntervalMs", "clockP50Ms", "clockP95Ms", "indicatorP95Ms")},
+    "capture": {"windowMs": [NUMBER], **{k: NUMBER for k in ("frames", "framesInWindow", "framesUsed", "spanMs", "tileRows",
+                                                               "tileCols", "sizeChanges")}},
+    "events": {"total": NUMBER, "byType": {"#": NUMBER}, "runClose": NUMBER, "runCloseInFrames": NUMBER},
+    "clock": {"selection": TEXT, "autoTiles": [TILE], "pass": NUMBER,
+              "tiles": [{"tile": TILE, **{k: NUMBER for k in ("changes", "changesPerSecond", "matched", "expected", "coverage",
+                                                              "meetsRule", "pass")}, **STATS,
+                         "everyChange": {k: NUMBER for k in ("count", "minMs", "p50Ms", "p95Ms", "maxMs")}}]},
+    "indicator": {"selection": TEXT, "autoTile": TILE, "tile": TILE, **STATS,
+                  **{k: NUMBER for k in ("changes", "matched", "expected", "nearEventShare", "pass")}},
+    "candidates": {
+        "clock": [{"tile": TILE, **{k: NUMBER for k in ("changes", "changesPerSecond", "coverage", "spreadMs", "p50Ms", "meetsRule")}}],
+        "indicator": [{"tile": TILE, **{k: NUMBER for k in ("changes", "matched", "expected", "nearEventShare", "spreadMs", "p50Ms",
+                                                              "meetsRule")}}]},
+}
+SELECTION = re.compile(r"^(auto|override)\Z")
+VERDICT_TEXT = {
+    "schema": re.compile(r"^labview-benchmark-actor/dett-timing-verdict@1\Z"),
+    "verdict": re.compile(r"^(PASS|FAIL)\Z"),
+    "reasons[]": re.compile(r"^(clock|indicator) tile \d{1,7},\d{1,7}: [a-z0-9 .>+-]{1,80}\Z"),
+    "fpsSource": re.compile(r"^[A-Za-z][A-Za-z0-9.-]{0,63}\Z"),
+    "frameClock": TOKEN,
+    "clock.selection": SELECTION,
+    "indicator.selection": SELECTION,
+}
 
 
 class CanonicalError(Exception):
@@ -74,7 +131,7 @@ def one(folder, pattern):
 
 
 def number(value, what):
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or (isinstance(value, float) and not math.isfinite(value)):
         raise CanonicalError(f"{what} is not a number")
     return value
 
@@ -91,23 +148,18 @@ def token(value, pattern, what):
     return value
 
 
-def strings(value):
-    if isinstance(value, str):
-        yield value
-    elif isinstance(value, dict):
-        for k, v in value.items():
-            yield k
-            yield from strings(v)
-    elif isinstance(value, list):
-        for v in value:
-            yield from strings(v)
-
-
-def load_json(raw, what):
+def load_json(raw, what, pairs=None):
     try:
-        return json.loads(raw.decode("utf-8-sig"))
+        return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=pairs)
     except (UnicodeDecodeError, ValueError) as e:
         raise CanonicalError(f"{what} is not JSON: {e}") from None
+
+
+def unique_keys(pairs):
+    keys = [k for k, _ in pairs]
+    if len(set(keys)) != len(keys):
+        raise ValueError("a field appears twice")
+    return dict(pairs)
 
 
 def compact(value):
@@ -118,20 +170,79 @@ def jsonl_bytes(rows):
     return "".join(compact(row) + "\n" for row in rows).encode("ascii")
 
 
+# ---- the .det ------------------------------------------------------------------------------------------------------------------
+
+def nrbf_string(det, at, seen, what):
+    """A string member at `at`: (bytes or None, the position after it). Inline strings are remembered by object ID, so a later
+    reference to one resolves; a reference to any other object, or a null, gives None."""
+    if at >= len(det) or (det[at] == NRBF_REFERENCE and at + 5 > len(det)):
+        raise CanonicalError(f"the .det ends inside {what}")
+    kind = det[at]
+    if kind == NRBF_STRING:
+        oid, length, shift, at = det[at + 1:at + 5], 0, 0, at + 5
+        while True:
+            if at >= len(det) or shift > 28:
+                raise CanonicalError(f"the .det ends inside {what}")
+            byte = det[at]
+            length, shift, at = length | (byte & 0x7F) << shift, shift + 7, at + 1
+            if byte < 0x80:
+                break
+        text = det[at:at + length]
+        if len(text) != length:
+            raise CanonicalError(f"the .det ends inside {what}")
+        seen[oid] = text
+        return text, at + length
+    if kind == NRBF_REFERENCE:
+        return seen.get(det[at + 1:at + 5]), at + 5
+    if kind == NRBF_NULL:
+        return None, at + 1
+    raise CanonicalError(f"{what} in the .det is not laid out as dett-events.mjs reads it")
+
+
+def det_messages(det):
+    """Each DETT message the .det holds, in its order: (eventType, evtSubType, threadID, callChainID, TimeStamp bytes). The class is
+    defined once with the first message's values; each further slot is a record of that class, one after another. The trace's buffer
+    is saved whole, so the slots after the last message are empty: every value 0, and no description or TimeStamp."""
+    at = det.find(MESSAGE_CLASS)
+    if at < 5 or det[at - 5] != NRBF_CLASS_WITH_MEMBERS_AND_TYPES or det.find(MESSAGE_CLASS, at + 1) != -1:
+        raise CanonicalError("the .det does not define DETT.DataServer.MessageInformation once, as dett-events.mjs reads it")
+    class_id, at, seen, found, slots = det[at - 4:at], at + len(MESSAGE_CLASS) + 4, {}, [], 0
+    while True:
+        if slots:
+            if at >= len(det) or det[at] != NRBF_CLASS_WITH_ID or det[at + 5:at + 9] != class_id:
+                return found
+            at += 9
+        what = f"DETT message slot {slots}"
+        if at + 44 > len(det):
+            raise CanonicalError(f"the .det ends inside {what}")
+        values = struct.unpack_from("<4H9I", det, at)
+        description, at = nrbf_string(det, at + 44, seen, f"{what} description")
+        stamp, at = nrbf_string(det, at, seen, f"{what} TimeStamp")
+        if stamp is not None and slots == len(found):
+            found.append((values[0], values[1], values[2], values[11], stamp))
+        elif stamp is not None or description is not None or any(values):
+            raise CanonicalError(f"{what} in the .det is neither a message nor an empty slot after the last message")
+        slots += 1
+
+
 # ---- the derived files ---------------------------------------------------------------------------------------------------------
 
-def dett_events(raw, det_size):
-    """Each event's index, type and subtype, thread and call chain IDs and time, as dett-events.mjs printed them from this .det."""
+def dett_events(raw, det):
+    """Each event's index, type and subtype, thread and call chain IDs and time, as dett-events.mjs printed them from this .det:
+    every printed event must be the .det's message at the same position, with the same five values."""
     doc = load_json(raw, "the DETT events")
     if not isinstance(doc, dict) or doc.get("schema") != DETT_SCHEMA:
         raise CanonicalError(f"the DETT events must be what dett-events.mjs prints ({DETT_SCHEMA})")
-    if doc.get("totalBytes") != det_size or doc.get("consumedBytes") != det_size:
+    if doc.get("totalBytes") != len(det) or doc.get("consumedBytes") != len(det):
         raise CanonicalError("the DETT events were not read in full from this .det (its size differs)")
     if doc.get("isOverflowed") is not False:
         raise CanonicalError("the DETT trace overflowed")
     events = doc.get("events")
     if not isinstance(events, list) or not events or doc.get("messageCount") != len(events):
         raise CanonicalError("the DETT events do not match their messageCount")
+    messages = det_messages(det)
+    if len(messages) != len(events):
+        raise CanonicalError(f"the .det holds {len(messages)} DETT messages, and the DETT events list {len(events)}")
     kept = []
     for i, e in enumerate(events):
         if not isinstance(e, dict):
@@ -142,23 +253,58 @@ def dett_events(raw, det_size):
         ev["timeStamp"] = token(e.get("timeStamp"), TIMESTAMP, f"DETT event {i} timeStamp")
         ev["epochUs"] = token(e.get("epochUs"), DIGITS, f"DETT event {i} epochUs")
         ev["epochMs"] = number(e.get("epochMs"), f"DETT event {i} epochMs")
+        printed = (ev["eventType"], ev["evtSubType"], ev["threadID"], ev["callChainID"], ev["timeStamp"].encode("ascii"))
+        if printed != messages[i]:
+            raise CanonicalError(f"DETT event {i} is not the .det's message {i}: the events come from another trace")
         kept.append(ev)
     return {"schema": DETT_SCHEMA, "messageCount": len(kept), "events": kept}
 
 
+def check_shape(value, shape, path):
+    """`value` has only the fields `shape` lists, each of its kind (VERDICT_SHAPE); null is allowed everywhere, and a number may be
+    true or false."""
+    where = path or "its top level"
+    if value is None:
+        return
+    if isinstance(shape, dict):
+        if not isinstance(value, dict):
+            raise CanonicalError(f"{VERDICT} {where} is not an object")
+        for key, item in value.items():
+            if "#" in shape and DIGITS.match(key):
+                check_shape(item, shape["#"], f"{path}.#".lstrip("."))
+            elif key in shape and "#" not in shape:
+                check_shape(item, shape[key], f"{path}.{key}".lstrip("."))
+            else:
+                raise CanonicalError(f"{VERDICT} {where} holds a field a stage 6 verdict does not have")
+    elif isinstance(shape, list):
+        if not isinstance(value, list):
+            raise CanonicalError(f"{VERDICT} {where} is not a list")
+        for item in value:
+            check_shape(item, shape[0], f"{path}[]")
+    elif shape == TEXT:
+        if not isinstance(value, str) or not VERDICT_TEXT[path].match(value):
+            raise CanonicalError(f"{VERDICT} {where} is not a value a stage 6 verdict holds")
+    elif not isinstance(value, (bool, int)) and not (isinstance(value, float) and math.isfinite(value)):
+        raise CanonicalError(f"{VERDICT} {where} is not a number")
+
+
 def verdict(raw):
-    """stage6-verdict.json is copied as it is, once it is checked to be a stage 6 verdict that holds no path."""
-    doc = load_json(raw, VERDICT)
+    """stage6-verdict.json is copied as it is, once every field is checked to be one a stage 6 verdict has (none twice), every
+    number finite, and every text one a stage 6 verdict holds; so nothing else, such as a path or a name, can ride along."""
+    doc = load_json(raw, VERDICT, unique_keys)
     if not isinstance(doc, dict) or doc.get("schema") != VERDICT_SCHEMA:
         raise CanonicalError(f"{VERDICT} must be a stage 6 verdict ({VERDICT_SCHEMA})")
-    if any(LOCAL_PATH.search(text) for text in strings(doc)):
-        raise CanonicalError(f"{VERDICT} holds a path")
+    check_shape(doc, VERDICT_SHAPE, "")
     return doc
 
 
 def samples(raw, name):
     rows = []
-    for n, line in enumerate(raw.decode("utf-8-sig", errors="strict").splitlines(), 1):
+    try:
+        text = raw.decode("utf-8-sig", errors="strict")
+    except UnicodeDecodeError:
+        raise CanonicalError(f"{name} is not UTF-8 text") from None
+    for n, line in enumerate(text.splitlines(), 1):
         if not line.strip():
             continue
         try:
@@ -261,8 +407,8 @@ def spread(values):
 
 
 def clock(us):
-    """Microseconds since local midnight as HH:MM:SS.mmm."""
-    h, rest = divmod(us, 3_600_000_000)
+    """Microseconds since local midnight as HH:MM:SS.mmm, on whichever day they fall."""
+    h, rest = divmod(us % DAY_US, 3_600_000_000)
     m, rest = divmod(rest, 60_000_000)
     s, rest = divmod(rest, 1_000_000)
     return f"{h:02}:{m:02}:{s:02}.{rest // 1000:03}"
@@ -271,6 +417,41 @@ def clock(us):
 def time_of_day_us(text):
     h, m, s, fraction = TIME_OF_DAY.match(text).groups()
     return ((int(h) * 60 + int(m)) * 60 + int(s)) * 1_000_000 + int((fraction or "").ljust(6, "0"))
+
+
+def ni_times(calls, window):
+    """Each call's (start, end) on the DETT timeline: microseconds since the local midnight of the first DETT event. The export
+    holds only times of day, in call order. A start more than 12 hours before the previous one is on the next day, and an end more
+    than 12 hours before its start is on the day after it. The whole series then moves by the whole day, back or forward, that
+    puts it nearest the DETT events."""
+    times, day, previous = [], 0, None
+    for c in calls:
+        start = time_of_day_us(c["start"]) + day
+        if previous is not None and start < previous - DAY_US // 2:
+            day += DAY_US
+            start += DAY_US
+        end = start - start % DAY_US + time_of_day_us(c["end"])
+        if end < start - DAY_US // 2:
+            end += DAY_US
+        times.append((start, end))
+        previous = start
+    first, last = window
+    low, high = min(s for s, _ in times), max(e for _, e in times)
+    shift = min((0, -DAY_US, DAY_US), key=lambda d: max(0, low + d - last, first - (high + d)))
+    return [(s + shift, e + shift) for s, e in times]
+
+
+def quiet_time(times, window):
+    """The longest stretch of `window` in which no call runs (each call runs from its start to its end): (length, its start)."""
+    first, last = window
+    longest, at, cursor = 0, first, first
+    for start, end in sorted((max(s, first), min(e, last)) for s, e in times if e >= first and s <= last):
+        if start - cursor > longest:
+            longest, at = start - cursor, cursor
+        cursor = max(cursor, end)
+    if last - cursor > longest:
+        longest, at = last - cursor, cursor
+    return longest, at
 
 
 def ms(us):
@@ -301,7 +482,8 @@ def dett_line(entry, events, local):
 
 def ni_line(entry, calls, starts, window):
     first, last = window
-    begin = [time_of_day_us(c["start"]) for c in calls]
+    times = ni_times(calls, window)
+    begin = [s for s, _ in times]
     names, statuses = Counter(c["name"] for c in calls), Counter(c["status"] for c in calls)
     per_resource = Counter(c["resource"] for c in calls if c["resource"])
     line = (f"{source_text(NI_CALLS, entry)}: {len(calls)} calls from {clock(min(begin))} to {clock(max(begin))}; status "
@@ -309,7 +491,7 @@ def ni_line(entry, calls, starts, window):
             f"{', '.join(f'{n}: {c}' for n, c in names.most_common(6))}; per resource "
             f"{', '.join(f'{r}: {c}' for r, c in sorted(per_resource.items())) or 'none'}.")
     for name in ("VISA Write", "VISA Read"):
-        at = [(b, time_of_day_us(c["end"])) for b, c in zip(begin, calls) if c["name"] == name]
+        at = [t for t, c in zip(times, calls) if c["name"] == name]
         if not at:
             continue
         inside = [b for b, _ in at if first <= b <= last]
@@ -321,10 +503,9 @@ def ni_line(entry, calls, starts, window):
                          f"{spread([ms(w - s) for w, s in zip(sorted(inside), starts)])}.")
             else:
                 line += f" Those {len(inside)} VISA Writes do not pair with the {len(starts)} DETT runs."
-    marks = sorted([first, last] + [b for b in begin if first <= b <= last])
-    quiet = max(range(len(marks) - 1), key=lambda k: marks[k + 1] - marks[k])
-    return line + (f" Longest time with no call between the first and last DETT event: {fmt(ms(marks[quiet + 1] - marks[quiet]))} ms, "
-                   f"from {clock(marks[quiet])}.")
+    quiet, at = quiet_time(times, window)
+    return line + (f" Longest time with no call running between the first and last DETT event: {fmt(ms(quiet))} ms, "
+                   f"from {clock(at)}.")
 
 
 def verdict_line(entry, doc):
@@ -402,35 +583,46 @@ def utc_offset(text, first_epoch_us):
 
 
 def build(run_dir, verdict_path, dett_events_path, out_dir, offset=None):
-    """Builds the folder beside `out_dir` and then swaps it in, so a failed build leaves the previous folder. Returns the manifest."""
+    """Builds the folder beside `out_dir` and then swaps it in, so a failed build leaves the previous folder. One build at a time:
+    another one stops at once. Returns the manifest."""
     run_dir, out_dir = Path(run_dir), Path(out_dir)
     capture = run_dir.name
-    if not FILE_NAME.match(capture):
-        raise CanonicalError("the run folder's name is not a plain name")
+    if not RUN_NAME.match(capture):
+        raise CanonicalError("the run folder must be a Benchmark Actor run, named run-<UUID>")
+    with build_lock(out_dir):
+        return build_locked(run_dir, capture, verdict_path, dett_events_path, out_dir, offset)
+
+
+def build_locked(run_dir, capture, verdict_path, dett_events_path, out_dir, offset):
     traces = run_dir / "NITraces"
     det, xml = one(traces, "*.det"), one(traces, "*.xml")
     sources = {DETT_EVENTS: det, NI_CALLS: xml, VERDICT: Path(verdict_path), RESOURCES: run_dir / RESOURCES, GPU: run_dir / GPU}
     try:
-        digests = {name: file_digest(path) for name, path in sources.items()}
+        det_bytes = det.read_bytes()
+        digests = {name: file_digest(path) for name, path in sources.items() if name != DETT_EVENTS}
+        digests[DETT_EVENTS] = len(det_bytes), hashlib.sha256(det_bytes).hexdigest()
         raw_events = Path(dett_events_path).read_bytes()
         raw_verdict = sources[VERDICT].read_bytes()
         raw_resources, raw_gpu = sources[RESOURCES].read_bytes(), sources[GPU].read_bytes()
     except OSError as e:
         raise CanonicalError(f"cannot read a source: {e}") from None
-    dett = dett_events(raw_events, digests[DETT_EVENTS][0])
+    dett = dett_events(raw_events, det_bytes)
     verdict_doc = verdict(raw_verdict)
     resource_rows, gpu_rows = resources(raw_resources), gpus(raw_gpu)
     calls = ni_calls(xml)
-    offset_text, offset_us = utc_offset(offset, int(dett["events"][0]["epochUs"]))
     data = {DETT_EVENTS: (compact(dett) + "\n").encode("ascii"), NI_CALLS: jsonl_bytes(calls), VERDICT: raw_verdict,
             RESOURCES: jsonl_bytes(resource_rows), GPU: jsonl_bytes(gpu_rows)}
     entries = {}
     for name, blob in data.items():
         size, sha = digests[name]
         entries[name] = {"name": name, "bytes": len(blob), "sha256": hashlib.sha256(blob).hexdigest(),
-                         "source": {"name": sources[name].name, "bytes": size, "sha256": sha}}
+                         "source": {"name": SOURCE_LABELS[name], "bytes": size, "sha256": sha}}
     entries[DETT_EVENTS]["reader"] = {"schema": DETT_SCHEMA, "bytes": len(raw_events), "sha256": hashlib.sha256(raw_events).hexdigest()}
-    text = summary(capture, offset_text, offset_us, entries, dett, calls, verdict_doc, resource_rows, gpu_rows).encode("ascii")
+    try:
+        offset_text, offset_us = utc_offset(offset, int(dett["events"][0]["epochUs"]))
+        text = summary(capture, offset_text, offset_us, entries, dett, calls, verdict_doc, resource_rows, gpu_rows).encode("ascii")
+    except (ArithmeticError, TypeError, ValueError, KeyError, IndexError, OSError) as e:
+        raise CanonicalError(f"a source holds a value the summary cannot use ({type(e).__name__}: {e})") from None
     data[SUMMARY] = text
     entries[SUMMARY] = {"name": SUMMARY, "bytes": len(text), "sha256": hashlib.sha256(text).hexdigest(),
                         "derivedFrom": [DETT_EVENTS, NI_CALLS, VERDICT, RESOURCES, GPU]}
@@ -440,7 +632,41 @@ def build(run_dir, verdict_path, dett_events_path, out_dir, offset=None):
     return manifest
 
 
+def lock_path(out_dir):
+    return Path(out_dir).with_name(Path(out_dir).name + ".lock")
+
+
+@contextlib.contextmanager
+def build_lock(out_dir):
+    """Holds `<folder>.lock` beside the folder for one build, so two builds never share its .new and .old folders. The system frees
+    the lock when the build's process ends, however it ends."""
+    path = lock_path(out_dir)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle = open(path, "a+b")
+    except OSError as e:
+        raise CanonicalError(f"cannot open {path}: {e}") from None
+    try:
+        handle.seek(0)
+        if msvcrt:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        raise CanonicalError("another canonical build is running; run this one again when it ends") from None
+    try:
+        yield
+    finally:
+        if msvcrt:
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        handle.close()
+
+
 def publish(out_dir, data):
+    """Writes `data` to `<folder>.new` and swaps it in; if the swap fails, the previous folder is put back and the failure says what
+    holds it (an open sandbox maps the folder). Callers hold build_lock."""
     staging, old = out_dir.with_name(out_dir.name + ".new"), out_dir.with_name(out_dir.name + ".old")
     for folder in (staging, old):
         if folder.exists():
@@ -449,14 +675,19 @@ def publish(out_dir, data):
     try:
         for name, blob in data.items():
             (staging / name).write_bytes(blob)
-        if out_dir.exists():
-            out_dir.rename(old)
         try:
-            staging.rename(out_dir)
-        except OSError:
-            if old.exists() and not out_dir.exists():
-                old.rename(out_dir)
-            raise
+            if out_dir.exists():
+                out_dir.rename(old)
+            try:
+                staging.rename(out_dir)
+            except OSError:
+                if old.exists() and not out_dir.exists():
+                    old.rename(out_dir)
+                raise
+        except OSError as e:
+            kept = f"{out_dir} is unchanged" if out_dir.exists() or not old.exists() else f"the previous folder is in {old}"
+            raise CanonicalError(f"could not replace {out_dir}, so {kept}; close the Windows Sandbox or any window that has it "
+                                 f"open, then run again ({e})") from None
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     shutil.rmtree(old, ignore_errors=True)
@@ -476,6 +707,6 @@ def read_manifest(folder):
 def summary_sha256(manifest):
     for entry in manifest.get("files", []):
         if isinstance(entry, dict) and entry.get("name") == SUMMARY and isinstance(entry.get("sha256"), str):
-            if re.match(r"^[0-9a-f]{64}$", entry["sha256"]):
+            if re.match(r"^[0-9a-f]{64}\Z", entry["sha256"]):
                 return entry["sha256"]
     return None

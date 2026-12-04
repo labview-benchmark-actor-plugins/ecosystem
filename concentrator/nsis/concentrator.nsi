@@ -134,6 +134,7 @@ Section "Uninstall"
     RMDir /r "$LOCALAPPDATA\Ecosystem\sandbox-kit"
     RMDir /r "$LOCALAPPDATA\Ecosystem\sandbox-exchange"
     RMDir /r "$LOCALAPPDATA\Ecosystem\canonical"
+    Delete "$LOCALAPPDATA\Ecosystem\canonical.lock"
   ${EndIf}
   RMDir /r "$INSTDIR\concentrator"
   Delete "$INSTDIR\ecosystem-status.cmd"

@@ -133,6 +133,7 @@ Nothing else is mapped: the laptop holds customer data. A folder that is a drive
 TEMP, or that contains the `Ecosystem` data folder, is never mapped. The logon script then checks every kit file against the manifest,
 installs the Benchmark Actor extension (with VS Code's AI features and welcome screens off), lbabus and a key-only `sshd` reachable
 only from the laptop. Without the kit, or without VS Code or Node, the entry still opens the workstation Open WebUI and skips the rest.
+With `persona_canonical` true and no built canonical folder, it says so and opens the sandbox without `C:\canonical`.
 The Workstation entry never downloads; the persona entry does.
 
 ## Benchmark Actor persona
@@ -147,7 +148,9 @@ The Workstation entry never downloads; the persona entry does.
 2. Creates the key `%LOCALAPPDATA%\Ecosystem\secrets\sandbox_ed25519` (empty passphrase) only if it is missing.
 3. Attaches to the open sandbox when its exchange heartbeat is alive, or starts one. A sandbox that is not ours (no heartbeat) is
    reported plainly and fails within 90 s. The kit scripts are written only when they differ; an open sandbox holds them, so if they
-   changed (for example after an upgrade) the run says "close the sandbox and run again; kit scripts changed" and fails.
+   changed (for example after an upgrade) the run says "close the sandbox and run again; kit scripts changed" and fails. Likewise, if
+   the folders the sandbox maps changed while it is open (for example `persona_canonical` was turned on), the run leaves the `.wsb` as
+   it is, says "close the sandbox and run again; the folders it maps changed" and fails.
 4. Over SSH, runs the bridge self-test and the prompt "Show the benchmark series" with `persona_model`, then compares the viewer's
    `seriesHash` with a direct `get_benchmark_series` call.
 5. With `persona_canonical`, checks `C:\canonical\summary.txt` in the sandbox against the SHA-256 in the canonical folder's
@@ -165,11 +168,13 @@ in `%LOCALAPPDATA%\Ecosystem\canonical`:
 ecosystem-status.cmd canonical --run <capture run folder> --verdict <stage6-verdict.json> --dett-events <dett-events.json>
 ```
 
-`--run` is the capture's run folder: `resources.jsonl`, `gpu.jsonl`, and in `NITraces` exactly one DETT `.det` and exactly one NI I/O
-Trace `.xml` export (any other file there is ignored). `--dett-events` is what the Benchmark Actor's
-`experiments/dett-timing/dett-events.mjs` printed for that `.det` (`node dett-events.mjs <trace.det>`); it must have read the whole
-`.det`, which the build checks against the file's size. `--utc-offset` is the laptop clock's offset during the capture (default: this
-PC's at the first DETT event).
+`--run` is the capture's run folder, named `run-<UUID>` as the Benchmark Actor names it: `resources.jsonl`, `gpu.jsonl`, and in
+`NITraces` exactly one DETT `.det` and exactly one NI I/O Trace `.xml` export (any other file there is ignored). `--dett-events` is
+what the Benchmark Actor's `experiments/dett-timing/dett-events.mjs` printed for that `.det` (`node dett-events.mjs <trace.det>`); it
+must have read the whole `.det`, which the build checks against the file's size, and each event must be the `.det`'s own message at
+the same position (event type and subtype, thread ID, call chain ID and time stamp). DETT saves its whole message buffer, so the
+`.det`'s filled message slots must come first and only empty slots may follow them. `--utc-offset` is the laptop clock's offset during
+the capture (default: this PC's at the first DETT event).
 
 | File | Holds |
 |---|---|
@@ -178,13 +183,18 @@ PC's at the first DETT event).
 | `stage6-verdict.json` | The capture's stage 6 verdict, unchanged |
 | `resources.jsonl` | CPU and disk busy, RAM in use and each disk's read and write MB/s; each disk is named by its position (0, 1, ...) |
 | `gpu.jsonl` | Each GPU's utilization, memory, power and temperature |
-| `summary.txt` | The persona's question material: counts, times and percentiles computed from the files above only; each line names its file and the SHA-256 of that file's source |
-| `manifest.json` | Every file's size and SHA-256, and the name, size and SHA-256 of the source it came from |
+| `summary.txt` | The persona's question material: counts, times and percentiles computed from the files above only, including the longest time with no NI I/O Trace call running between the first and last DETT event; each line names its source by a fixed label (`NITraces/*.det`, `NITraces/*.xml`, or the file's own name) and gives the SHA-256 of that source |
+| `manifest.json` | Every file's size and SHA-256, and the label, size and SHA-256 of the source it came from |
 
-The verdict is copied byte for byte once it is checked to be a stage 6 verdict that holds no path. From every other source only these
-keys are kept, and every kept value must be a number or a plain token, so no path, machine or application name, window title,
-process ID or serial buffer reaches the folder. A source that is missing, has another form, or holds anything else stops the build
-with `CanonicalError` and leaves the previous folder as it was. With `"persona_canonical": true`, the folder is mapped read-only into
+The verdict is copied byte for byte once every field in it is checked to be one a stage 6 verdict has (a field that appears twice is
+refused) and every text in it to be one a stage 6 verdict can hold. From every other source only these keys are kept, and every kept
+value must be a number or a plain token, so no path, file name, machine or application name, window title, process ID or serial buffer
+reaches the folder. A source that is missing, has another form, or holds anything else stops the build with `CanonicalError` and leaves
+the previous folder as it was. An open sandbox that maps the folder holds it, so close the sandbox before you rebuild; otherwise the
+build says "could not replace …, so … is unchanged; close the Windows Sandbox or any window that has it open, then run again". One
+build runs at a time: it holds `%LOCALAPPDATA%\Ecosystem\canonical.lock`, and a second build stops
+with "another canonical build is running". NI I/O Trace times are times of day; a capture that runs past midnight is placed on the
+DETT events' days. With `"persona_canonical": true`, the folder is mapped read-only into
 the sandbox and the persona's answer goes to `persona_model` on the workstation's Ollama (D2 (a)); a finding cites the source SHA-256
 from the summary.
 
