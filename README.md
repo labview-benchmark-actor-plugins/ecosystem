@@ -37,9 +37,10 @@ pinned LabVIEW Benchmark Actor into VS Code. [`concentrator/README.md`](concentr
 
 ## Partners
 
-[`PARTNERS.md`](PARTNERS.md) says how a partner joins: a kickoff issue on this repository, the concentrator installer's
-partner choice, and a pull request from a fork that adds only `partners/<login>/`, filled in from
-[`partners/_template/`](partners/_template/intake.md) (SyRS section 11). [`.github/CODEOWNERS`](.github/CODEOWNERS)
+[`PARTNERS.md`](PARTNERS.md) says how a partner joins: a kickoff issue, here or on the repository where the partner
+works, the concentrator installer's partner choice, and one pull request that adds only `partners/<login>/`, filled in
+from [`partners/_template/`](partners/_template/intake.md) (SyRS section 11): the partner's own from a fork, or one
+that the commander carries from the partner's comment on the kickoff issue. [`.github/CODEOWNERS`](.github/CODEOWNERS)
 makes the operator the code owner of every file.
 
 ## Get the installer
