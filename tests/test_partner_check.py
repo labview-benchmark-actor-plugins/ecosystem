@@ -70,8 +70,8 @@ VERDICT = json.dumps({"schema": "labview-benchmark-actor/dett-timing-verdict@1",
 DET = b"\x00\x01\x00\x00\x00\xff\xff\xff\xff\x01" + b"DETT, Version=4.0.0.0, Culture=neutral, PublicKeyToken=null" + bytes(range(256)) * 4
 
 # Tokens, keys, e-mail addresses and URLs are built by concatenation, so that no secret-shaped string sits in this file.
-# The IP addresses are from the documentation ranges (RFC 5737, RFC 3849), ::1 is the IPv6 loopback and :: the unspecified
-# address. xn--p1ai is a punycode top-level domain.
+# The IP addresses are from the documentation ranges (RFC 5737, RFC 3849), ::1 is the IPv6 loopback and [::] and ::%12 the
+# unspecified address. xn--p1ai is a punycode top-level domain.
 SECRETS = {
     "a URL": ["see https" + "://example.org/run", "www" + ".example.org", "file" + ":///C:/data"],
     "a GitHub token": ["ghp_" + "A1b2C3d4E5" * 4, "github_pat_" + "11ABCDEFG0_" * 4],
@@ -81,13 +81,13 @@ SECRETS = {
     "a private key": ["-----BEGIN " + "OPENSSH PRIVATE KEY-----", "-----BEGIN " + "PGP PRIVATE KEY BLOCK-----"],
     "an e-mail address": ["jane.doe" + "@example.com", "<ops+ci" + "@mail.example.co.uk>", "contact" + "@example.xn--p1ai"],
     "an IPv4 address": ["host 192.0.2.20", "198.51.100.1:8080", "203.0.113.7"],
-    "an IPv6 address": ["2001:db8::1c2d:3e4f:5a6b:7c8d%12", "[2001:db8::ff00:42:8329]:443", "::1", "::", "[::]:8765"],
+    "an IPv6 address": ["2001:db8::1c2d:3e4f:5a6b:7c8d%12", "[2001:db8::ff00:42:8329]:443", "::1", "[::]:8765", "::%12"],
 }
 NOT_FOUND = [
     "labview-benchmark-actor/dett-timing-verdict@1", "experiments/dett-timing/crosscheck.mjs", "partners/<login>/",
     "12:30:45.250", "10:15", "std::string", "a:b:c", "24.3.0.49152", "192.0.2.4.5", "10.0.26100.2605", "32.0.15.6094",
     "DETT, Version=4.0.0.0, Culture=neutral", "version 192.0.2.4", "ghp_short", "AKIA1234", "2560x1440 at 165 Hz",
-    "::: note", "a ::::: b",
+    "::: note", "a ::::: b", ":: Run the benchmark", "@echo off\r\n:: comment", "x :: Int -> Int", "Paragraph ::", "::.",
 ]
 
 

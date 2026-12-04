@@ -115,6 +115,12 @@ def is_ipv6(word):
     return True
 
 
+def unspecified(text, start, end):
+    """Whether the :: at text[start:end] is the unspecified address, in brackets as in [::]:8765 or with a zone as in ::%12.
+    A bare :: is a batch-file comment or a type annotation, and ::: a Markdown fence."""
+    return text[start - 1:start] == "[" and text[end:end + 1] == "]" or text[end:end + 1] == "%"
+
+
 def scan(text):
     """The sorted (start, end, kind) of every finding in text."""
     found = []
@@ -124,8 +130,8 @@ def scan(text):
                 found.append((m.start(), m.end(), kind))
     for m in IPV6_WORD.finditer(text):
         word = m.group().strip(".")
-        # Of the words with only colons, :: is the unspecified address, and ::: is a Markdown fence, not :: and a colon.
-        if word.count(":") >= 2 and (word.strip(":") or word == "::") and (is_ipv6(word) or is_ipv6(word.removesuffix(":"))):
+        if word.count(":") >= 2 and (is_ipv6(word) or is_ipv6(word.removesuffix(":"))) and (
+                word.strip(":") or word == "::" and unspecified(text, m.start(), m.end())):
             found.append((m.start(), m.end(), IPV6))
     return sorted(found)
 
