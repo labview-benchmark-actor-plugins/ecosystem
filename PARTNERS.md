@@ -3,23 +3,41 @@
 A partner runs the LabVIEW Benchmark Actor on their own PC and reports the result to this repository, in one folder,
 `partners/<login>/`, where `<login>` is the partner's GitHub login. The SyRS rows are SYS-REQ-061 to SYS-REQ-065
 ([`docs/installer-spec/syrs.md`](docs/installer-spec/syrs.md)); the decisions are recorded on
-labview-benchmark-actor discussion #151.
+labview-benchmark-actor discussion #151 and on
+[discussion #25](https://github.com/svelderrainruiz/ecosystem/discussions/25).
 
 ## How a partner joins
 
-1. A kickoff issue on this repository starts the work. Its first comment reports the partner's LabVIEW version and
-   bitness, DETT version, Windows build and GPU.
+1. A kickoff issue starts the work. It is on this repository, or on the repository where the partner works:
+   suresh06-lv's is [VITechnologies/projectbuddy#428](https://github.com/VITechnologies/projectbuddy/issues/428). Its
+   first comment reports the partner's LabVIEW version and bitness, DETT version, Windows build and GPU.
 2. The partner installs the LabVIEW Benchmark Actor into VS Code with the concentrator installer's partner choice
    ([`concentrator/README.md`](concentrator/README.md)).
-3. The partner opens a pull request from a fork that adds only `partners/<login>/`, with:
+3. One pull request that adds only `partners/<login>/` brings the partner's files:
    - `intake.md`, copied from [`partners/_template/intake.md`](partners/_template/intake.md) and filled in: the Copilot
      agent and model used, each step's estimated and actual time, and the hardware summary (CPU, GPU and driver, RAM,
      Windows build, monitors with resolution and refresh rate, and the LabVIEW and DETT versions);
    - `stage6-verdict.json`, the verdict that `experiments/dett-timing/crosscheck.mjs` of the LabVIEW Benchmark Actor
      prints; it holds aggregates only;
-   - the DETT trace `.det` from the capture run folder, only if the partner agrees.
+   - the DETT trace `.det` from the capture run folder, only if the partner agrees. It holds the full path of every VI
+     that DETT traced and names the traced machine, which is `localhost` when DETT traces LabVIEW on the same PC. The
+     partner first checks in DETT that no traced path shows a user name; a `.det` that names any other machine is left
+     out.
 
-   The pull request never carries frames, `capture.json`, `resources.jsonl`, paths, host names or user names.
+   Apart from the VI paths in the `.det`, the pull request never carries frames, `capture.json`, `resources.jsonl`,
+   paths, host names or user names.
+4. The pull request comes one of two ways:
+   - **The partner's own.** The partner opens it from a fork of this repository.
+   - **Carried by the commander.** The partner attaches the files to one comment on the kickoff issue, the `.det`
+     zipped because GitHub does not take a `.det` as an attachment. The commander downloads them, checks them without
+     editing them, and commits them unchanged under `partners/<login>/`: the `.det` as it comes out of the zip, so
+     that the check below reads it. The commit names the partner as co-author. The pull request's description lists
+     each file's size and SHA-256, the zip's as well, and the link to the comment it came from. If a file fails a
+     check, the commander asks for a corrected file on the kickoff issue; a `.det` that fails the scan or names a
+     machine other than `localhost` is left out.
+     The commander posts the pull request's link on the kickoff issue. Attachments are public as soon as they are
+     posted, so the limits above apply to them too. The operator chose this way on 2026-12-04 for suresh06-lv, who
+     works on projectbuddy.
 
 ## The `partner files` check
 
@@ -49,7 +67,9 @@ replaces it.
 
 [`.github/CODEOWNERS`](.github/CODEOWNERS) makes the operator the code owner of every file. The check runs the pull
 request's own workflow and script, so the operator's code-owner review is what stops a pull request that changes
-them.
+them. A carried pull request's author is the commander's GitHub App, a bot, so the check scans the files it adds or
+changes under `partners/` but holds it neither to the folder nor to regular files; the code-owner review confirms that
+each of its commits adds only regular files under `partners/<login>/`.
 
 ## Before the first partner (INST-REQ-059)
 
@@ -58,21 +78,29 @@ list is the inspection record of its test case, INST-TC-048 ([test plan](docs/in
 
 | Prerequisite | Owner | Status |
 |---|---|---|
-| Two matching builds: `concentrator-v0.2.0`, built twice on two different machines, gives the same SHA-256. | the commander | pending |
+| Two matching builds: `concentrator-v0.2.0`, built twice on two different machines, gives the same SHA-256. | the commander | done on 2026-12-04: its merge commit `29a4651` was built on the workstation (Ubuntu 26.04.1) and on the laptop's WSL (Ubuntu 26.04), both with makensis 3.10-2 (package nsis 3.10-2ubuntu2) and Python 3.14.4. Both gave `concentrator-installer.exe` of 181724 bytes with SHA-256 `6ff13f29369f1d63e4ef351ac8faf8c8f95aaeceb1a0e4983186154f0272aab8`, the value in the release's [`SHA256SUMS`](https://github.com/svelderrainruiz/ecosystem/releases/tag/concentrator-v0.2.0) (labview-benchmark-actor discussion #151, item K12) |
 | Marketplace account security: the account that owns publisher `svelderrainruiz` signs in with two-factor authentication, and no personal access token able to publish to it is active, so publishing goes only through Trusted Publishing. | the operator | confirmed by the operator on 2026-12-03 (labview-benchmark-actor discussion #151, item K5) |
 | Key replacement. The SRS defines it only for the Runner installer, whose reference model `installer/trust.py` accepts a new key only when the old key signed it. The partner choice uses no signing key: the installer is checked against `SHA256SUMS`, and the VSIX against its pinned size and SHA-256. | none | not applicable to this kickoff; it stays open for the Runner installer |
 
 ## The operator's own run (INST-REQ-097)
 
-The operator is partner 0. After the LabVIEW Benchmark Actor 2.0.1 is published, the operator runs the partner choice
-on the laptop and replies under item K6 of labview-benchmark-actor discussion #151 with the result: VS Code shows
-LabVIEW Benchmark Actor 2.0.1, and the concentrator's configuration, server and Startup entry are unchanged. For the
-partner choice, this check replaces the footprint check of INST-TC-051, which was written for the Runner installer: one
+The operator is partner 0. After the LabVIEW Benchmark Actor 2.0.1 was published, the operator ran the partner choice
+on the laptop, as item K6 asked (approved on labview-benchmark-actor discussion #151, run on
+[discussion #25](https://github.com/svelderrainruiz/ecosystem/discussions/25)). The check: VS Code shows LabVIEW
+Benchmark Actor 2.0.1, and the concentrator's configuration, server and Startup entry are unchanged. For the partner
+choice, this check replaces the footprint check of INST-TC-051, which was written for the Runner installer: one
 folder, one service, one uninstall entry.
 
-Status: pending.
+Status: passed on 2026-12-04. The operator ticked K6 done at 08:20 (Amsterdam time), and
+[the result](https://github.com/svelderrainruiz/ecosystem/discussions/25#discussioncomment-20130381) was posted at
+08:22. The only change on the laptop is VS Code's record of LabVIEW Benchmark Actor 2.0.1, now installed from the
+pinned VSIX (303839 bytes, SHA-256 `dcfdadf80e6824ac6b478955c84539931948d2cfda249d135f898cd1e32a2189`, the `ext-v2.0.1`
+release asset): 69 of its 70 files are byte-identical to the installed ones, and `package.json` differs only by the
+`__metadata` block that VS Code adds. The concentrator 0.1.4 configuration, Startup entry, uninstall entry, installed
+files, server status file and running server are unchanged.
 
 ## Partners
 
 | Login | Kickoff issue | Folder | Status |
 |---|---|---|---|
+| `suresh06-lv` | [VITechnologies/projectbuddy#428](https://github.com/VITechnologies/projectbuddy/issues/428) | `partners/suresh06-lv/` | kickoff assigned on 2026-12-04; his results are carried from #428 ([#27](https://github.com/svelderrainruiz/ecosystem/issues/27)) |
